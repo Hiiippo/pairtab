@@ -143,6 +143,24 @@ export function killBrowser(pid, signal) {
   process.kill(windows ? pid : -pid, signal);
 }
 
+/**
+ * Windows: the host and its launcher run in their folder and end a moment after the browser, and
+ * until then it cannot be removed. rmSync's own retries do not cover that: EBUSY from a folder inside
+ * is thrown at once. A process that never ends still fails the test.
+ */
+async function removeFolder(folder, timeout = 15000) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    try {
+      return fs.rmSync(folder, { recursive: true, force: true });
+    } catch (error) {
+      if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code) || Date.now() > end)
+        throw error;
+      await sleep(200);
+    }
+  }
+}
+
 /** A connected socket to a host, authenticated when it listens on a port (as the plugin does). */
 async function dialHost(info, base) {
   const sock = await new Promise((resolve, reject) => {
@@ -350,9 +368,8 @@ export async function startBrowser({ name = 'test', headless = process.env.HB_TE
         stop('SIGTERM');
         await waitFor(() => exited, { timeout: 5000 }).catch(() => stop('SIGKILL'));
       }
-      // Windows: the host and its launcher hold their folder for a moment after the browser ends.
       if (!process.env.HB_KEEP_TMP)
-        fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+        await removeFolder(base);
     },
   };
   try {

@@ -246,7 +246,8 @@ describe('scroll with a ref', () => {
     assert.match(textOf(far), /not in view/);
     const near = await scroll(/Near list/);
     assert.equal(!!near.isError, false, textOf(near));
-    assert.notEqual(await top(), '0');
+    // The browser turns the wheel on its own time: on a slow machine the box moves a little later.
+    await waitFor(async () => (await top()) !== '0', { timeout: 5000, message: `the list to scroll after: ${textOf(near)}` });
   });
 
   test('an element that keeps moving away is not reported as scrolled', async () => {
