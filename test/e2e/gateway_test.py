@@ -225,6 +225,17 @@ class GatewayTest(unittest.TestCase):
     def ours(self, request: dict) -> bool:
         return "owner's own visible Chrome" in request["description"]
 
+    def marked(self, name: str = "") -> list[str]:
+        """The titles of the (named) groups once they carry the mark. The answer to a request can arrive
+        before it: the extension writes group titles a moment after it was told the turn is over."""
+        want = [f"✅ PairTab · {n}" for n in ([name] if name else ["alpha", "beta"])]
+        started = time.monotonic()
+        while True:
+            titles = sorted(g["title"] for g in self.env.debug("groups") if name in g["title"])
+            if titles == want or time.monotonic() - started > 5:
+                return titles
+            time.sleep(0.02)
+
     def test_1_two_profiles_at_once_get_our_tool_and_their_own_tab_groups(self):
         env = self.env
         with ThreadPoolExecutor(2) as pool:
@@ -239,8 +250,7 @@ class GatewayTest(unittest.TestCase):
             self.assertIn("untrusted", " ".join(last["results"]))
             self.assertEqual(last["images"], images, f"{name}: images the model received")
         self.assertIn("cannot see images", " ".join(requests_for("SURF-beta")[-1]["results"]))
-        titles = sorted(g["title"] for g in env.debug("groups"))
-        self.assertEqual(titles, ["✅ PairTab · alpha", "✅ PairTab · beta"])  # both turns are finished
+        self.assertEqual(self.marked(), ["✅ PairTab · alpha", "✅ PairTab · beta"])  # both turns are finished
         agents = {line["agent"] for line in env.audit()}
         self.assertLessEqual({"alpha", "beta"}, agents)
 
@@ -299,8 +309,7 @@ class GatewayTest(unittest.TestCase):
         env.ask("alpha", f"SURF-after OPEN {env.url('form.html')}")
         self.assertIn("Form page", " ".join(requests_for("SURF-after")[-1]["results"]))
         # The restored group is taken up again: still one, and marked when the turn is over.
-        titles = [g["title"] for g in env.debug("groups") if "alpha" in g["title"]]
-        self.assertEqual(titles, ["✅ PairTab · alpha"])
+        self.assertEqual(self.marked("alpha"), ["✅ PairTab · alpha"])
 
     def test_6_gateway_restart_reconnects(self):
         env = self.env
@@ -315,8 +324,7 @@ class GatewayTest(unittest.TestCase):
         for n in (1, 2, 3):
             env.ask("alpha", f"SURF-again{n} OPEN {env.url('index.html')}")
             self.assertIn("Fixture home", " ".join(requests_for(f"SURF-again{n}")[-1]["results"]))
-        titles = [g["title"] for g in env.debug("groups") if "alpha" in g["title"]]
-        self.assertEqual(titles, ["✅ PairTab · alpha"])
+        self.assertEqual(self.marked("alpha"), ["✅ PairTab · alpha"])
 
     def test_9_doctor_and_uninstall(self):
         env = self.env
