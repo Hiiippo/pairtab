@@ -25,6 +25,9 @@ export const debugTool: ToolFn = async (ctx, args) => {
   if (!bridge.host?.testMode)
     throw new ToolError('Unknown tool "_debug".');
   switch (args.op) {
+    case 'late-group-event':
+      sessions.lateGroupEvent = true;
+      return text('ok');
     case 'stall-capture':
       testHooks.stallCapture = true;
       return text('ok');

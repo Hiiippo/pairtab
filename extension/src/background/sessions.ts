@@ -24,6 +24,7 @@ const STOP_KEY = 'hb-stop-latch';
 const BACKUP_KEY = 'sessions-backup';
 const LEFTOVER_KEY = 'leftover-groups';
 const GRACE_MS = 60_000;
+declare const __HB_TEST__: boolean;
 
 export interface Shot {
   id: string;
@@ -131,6 +132,13 @@ class SessionManager {
   private groupQueue: Promise<unknown> = Promise.resolve();
   /** Tabs being moved by us, so the group change events they cause are ignored. */
   private moving = new Set<number>();
+  /**
+   * Shares being set up, by tab. Chrome can report our own move into the group after it is done, so
+   * a change of group is judged only once the share says whether the tab is in one.
+   */
+  private settingUp = new Map<number, Promise<void>>();
+  /** Tests only: the next share gets Chrome's report of its own move late. */
+  lateGroupEvent = false;
   /** Ids of sessions that are gone, and whose they were: a Stop button drawn just before still means them. */
   private former = new Map<string, string>();
 
@@ -667,18 +675,30 @@ class SessionManager {
       expireQuestions(before.id, tabId);
       void disarm(tabId).catch(() => {});
     }
-    this.claim(tabId, session, { group: false, attach: false });
-    session.shared = tabId;
-    session.previousGroup = previous;
-    session.sharedUrl = tab.url;
-    session.shareGone = undefined;
-    session.currentTabId = tabId;
-    session.windowId = tab.windowId;
-    // Grouping would unpin a pinned tab, so that one is marked in the panel only.
-    if (!tab.pinned)
-      await this.moveIntoGroup(tabId, session);
-    const now = await chrome.tabs.get(tabId).catch(() => undefined);
-    session.sharedGrouped = session.groupId !== undefined && now?.groupId === session.groupId;
+    let ready = () => {};
+    this.settingUp.set(tabId, new Promise<void>(resolve => { ready = resolve; }));
+    try {
+      this.claim(tabId, session, { group: false, attach: false });
+      session.shared = tabId;
+      session.previousGroup = previous;
+      session.sharedUrl = tab.url;
+      session.shareGone = undefined;
+      session.currentTabId = tabId;
+      session.windowId = tab.windowId;
+      // Grouping would unpin a pinned tab, so that one is marked in the panel only.
+      session.sharedGrouped = !tab.pinned && await this.moveIntoGroup(tabId, session);
+      if (__HB_TEST__ && this.lateGroupEvent) {
+        // Chrome reporting our own move late, and before the share is set up.
+        this.lateGroupEvent = false;
+        session.sharedGrouped = undefined;
+        void this.onTabChangedGroup(tabId);
+        await sleep(300);
+        session.sharedGrouped = true;
+      }
+    } finally {
+      this.settingUp.delete(tabId);
+      ready();
+    }
     const groupId = session.groupId;
     if (session.sharedGrouped)
       await this.groupChange(() => this.paint(session, groupId!, this.lookFor(session))).catch(() => {});
@@ -834,15 +854,17 @@ class SessionManager {
     return next;
   }
 
-  private async moveIntoGroup(tabId: number, session: Session): Promise<void> {
+  /** True when the tab is in the session's group afterwards. */
+  private async moveIntoGroup(tabId: number, session: Session): Promise<boolean> {
     const tab = await chrome.tabs.get(tabId).catch(() => undefined);
     if (!tab || this.owners.get(tabId) !== session)
-      return;
+      return false;
     const win = await chrome.windows.get(tab.windowId).catch(() => undefined);
     if (win?.type !== 'normal')
-      return; // Chrome does not group tabs of popup windows; they stay owned anyway.
+      return false; // Chrome does not group tabs of popup windows; they stay owned anyway.
     if (session.groupId !== undefined && tab.groupId === session.groupId)
-      return;
+      return true;
+    let grouped = false;
     this.moving.add(tabId);
     try {
       await this.groupChange(async () => {
@@ -858,9 +880,11 @@ class SessionManager {
         }
         if (groupId === undefined) {
           session.groupId = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } });
+          grouped = true;
           await this.paint(session, session.groupId, this.lookFor(session), { collapsed: false });
         } else {
           await chrome.tabs.group({ tabIds: [tabId], groupId });
+          grouped = true;
         }
       });
     } catch {
@@ -869,6 +893,7 @@ class SessionManager {
       this.moving.delete(tabId);
     }
     this.changed();
+    return grouped;
   }
 
   sessionOfGroup(groupId: number | undefined): Session | undefined {
@@ -1031,9 +1056,13 @@ class SessionManager {
   private async onTabChangedGroup(tabId: number): Promise<void> {
     await this.groupQueue;
     await sleep(50);
+    await this.settingUp.get(tabId);
     const tab = await chrome.tabs.get(tabId).catch(() => undefined);
     if (!tab)
       return;
+    // A share began while Chrome was asked.
+    if (this.settingUp.has(tabId))
+      return this.onTabChangedGroup(tabId);
     const groupOwner = this.sessionOfGroup(tab.groupId);
     const owner = this.owners.get(tabId);
     if (owner?.shared === tabId) {

@@ -154,8 +154,20 @@ describe('opening the panel on a tab', () => {
     assert.match(await agentA.text('page_text', {}), /SYSTEM NOTICE/);
     assert.ok((await agentA.call('pointer', { action: 'screenshot' })).content.some(c => c.type === 'image'));
     const ref = refOf(await agentA.text('outline_page', { filter: 'interactive' }), /A button/);
-    await agentA.call('pointer', { action: 'left_click', ref });
-    await waitFor(async () => (await agentA.text('page_text', {})).includes('clicked'), { message: 'the click' });
+    // For a failure only a CI system has shown: what the page got of the click, and where its button was.
+    await control.gesture(/hostile\.html/, `(() => {
+      const got = window.__got = [];
+      const seen = e => got.push([e.type, Math.round(performance.now()), e.target.tagName ?? '', e.clientX, e.clientY, innerWidth, innerHeight, Math.round(document.querySelector('button').getBoundingClientRect().y)].join(' '));
+      for (const type of ['resize', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'pointercancel', 'click'])
+        addEventListener(type, seen, true);
+      seen({ type: 'armed', target: document });
+    })()`);
+    const said = await agentA.text('pointer', { action: 'left_click', ref });
+    try {
+      await waitFor(async () => (await agentA.text('page_text', {})).includes('clicked'), { message: 'the click' });
+    } catch (e) {
+      throw new Error(`${e.message}\n${said}\n${JSON.stringify(await control.gesture(/hostile\.html/, 'window.__got'))}`);
+    }
   });
 });
 
@@ -547,6 +559,22 @@ describe('pages and tabs that are special', () => {
     await waitFor(async () => (await groupOf(E.id))?.title === 'mine', { message: 'the owner’s group' });
     assert.equal((await groupOf(E.id)).color, 'green');
     await control.inWorker(`chrome.tabs.remove(${E.id})`);
+  });
+
+  test('the extension’s own move, reported late, does not end the share', async () => {
+    const J = await ownerTab('/keys.html?late');
+    const mine = await control.inWorker(`chrome.tabs.group({ tabIds: [${J.id}] }).then(id => chrome.tabGroups.update(id, { title: 'late', color: 'red' })).then(g => g.id)`);
+    await admin.debug('late-group-event');
+    await openPanel(J);
+    await sharedWith(J.panel);
+    await sleep(800);
+    assert.match(await J.panel.share(), /shared with alpha/);
+    assert.match((await groupOf(J.id)).title, /\(shared\)$/);
+    assert.notEqual((await tabOf(J.id)).groupId, mine);
+    await J.panel.evaluate('window.close()').catch(() => {});
+    J.panel.close();
+    await waitFor(async () => (await groupOf(J.id))?.title === 'late', { message: 'the owner’s group' });
+    await control.inWorker(`chrome.tabs.remove(${J.id})`);
   });
 
   test('a pinned tab is shared without being unpinned', async () => {
