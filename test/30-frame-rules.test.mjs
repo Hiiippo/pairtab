@@ -178,12 +178,36 @@ describe('scripts and password pages', () => {
     for (let leave = 0; leave <= 400; leave += 20) {
       const started = Date.now();
       await open('localhost', '/frames');
+      const left = hits.filter(h => h === 'localhost/login').length;
       await a.raw('run_js', { text: `setTimeout(()=>{location.href='/login'},${leave});1` });
       const got = textOf(await a.raw('run_js', { text: read }));
       t.diagnostic(`${leave}: ${Date.now() - started} ms ${got.slice(0, 60)}`);
       ran += /PW-4711/.test(got) ? 1 : 0;
+      // Let the page finish leaving, so that the next round's navigation does not collide with it.
+      for (const until = Date.now() + 3000; hits.filter(h => h === 'localhost/login').length === left && Date.now() < until;)
+        await sleep(20);
       await sleep(200);
     }
     assert.equal(ran, 0);
+  });
+
+  test('a navigation Chrome never confirms ends with an error, not a hang', { timeout: 30_000 }, async () => {
+    await settings({ sitePolicy: 'allow', siteRules: [] });
+    await open('localhost', '/plain');
+    await admin.debug('lose-navigate-reply');
+    const r = await a.raw('navigate', { url: at('localhost', '/frames') }, 20_000);
+    assert.equal(r.isError, true, textOf(r));
+    assert.match(textOf(r), /did not confirm/);
+    await open('localhost', '/frames');
+  });
+
+  test('a browser command that is never answered ends with an error', { timeout: 60_000 }, async () => {
+    await settings({ sitePolicy: 'allow', siteRules: [] });
+    await open('localhost', '/plain');
+    await admin.debug('stall-command', { method: 'Page.getFrameTree' });
+    const r = await a.raw('run_js', { text: 'document.title' }, 55_000);
+    assert.equal(r.isError, true, textOf(r));
+    assert.match(textOf(r), /did not answer within 45 seconds \(Page\.getFrameTree\)/);
+    assert.match(await a.text('run_js', { text: 'document.title' }), /Page/);
   });
 });

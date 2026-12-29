@@ -3,7 +3,7 @@
 
 import { blockedBy } from './policy';
 import { getSettings } from './settings';
-import { ToolError } from './util';
+import { ToolError, withTimeout } from './util';
 
 export const blockedFrameError = () => new ToolError('This tab has a frame at an address that the owner\'s site rules block, so it is not read or used. Do not try to reach it another way.', 'blocked_frame');
 
@@ -39,7 +39,8 @@ export async function checkFrame(tabId: number, frameId: number): Promise<string
 
 /** Whether the frame shows Chrome's own error page, which holds nothing of its address. */
 export const showsErrorPage = (tabId: number, frameId: number): Promise<boolean> =>
-  chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func: () => 1, injectImmediately: true })
+  // No answer counts as not the error page: the stricter of the two.
+  withTimeout(chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func: () => 1, injectImmediately: true }), 10_000, 'The frame did not respond.')
     .then(() => false, (error: any) => String(error?.message ?? error).includes('error page'));
 
 /** Whether the tab shows anything of a blocked address in one of its frames. */

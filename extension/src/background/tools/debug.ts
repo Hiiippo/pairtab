@@ -4,6 +4,7 @@
 
 import { answerQuestion, lastQuestionId, pendingQuestions } from '../approvals';
 import { bridge } from '../bridge';
+import { stalledCommands } from '../cdp';
 import { accept, decline } from '../notice';
 import { testHooks } from '../screenshots';
 import { sessions } from '../sessions';
@@ -30,6 +31,12 @@ export const debugTool: ToolFn = async (ctx, args) => {
       return text('ok');
     case 'leave-before-script':
       testHooks.leaveTo = String(args.url);
+      return text('ok');
+    case 'lose-navigate-reply':
+      testHooks.loseNavigateReply = true;
+      return text('ok');
+    case 'stall-command':
+      stalledCommands.add(String(args.method));
       return text('ok');
     case 'stall-capture':
       testHooks.stallCapture = true;

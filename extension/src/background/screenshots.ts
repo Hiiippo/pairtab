@@ -113,6 +113,7 @@ const STALL_MS = 2_000;
 export const testHooks = {
   stallCapture: false,
   leaveTo: '',
+  loseNavigateReply: false,
   async leaveBeforeScript(tabId: number): Promise<void> {
     const url = this.leaveTo;
     if (!url)

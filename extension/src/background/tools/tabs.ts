@@ -5,6 +5,7 @@ import { sessions, type Session } from '../sessions';
 import { assertNotHeld } from '../signin';
 import { hostnameOf, isRestrictedUrl, redactUrl, sleep, text, ToolError } from '../util';
 import { blockedFrameError } from '../framerules';
+import { testHooks } from '../screenshots';
 import { dialogWords, normalizeUrl, shownTab, tabLine, useTab, waitForLoad, type ToolFn } from './common';
 
 async function sessionTabs(ctx: Parameters<ToolFn>[0]): Promise<chrome.tabs.Tab[]> {
@@ -69,6 +70,9 @@ export const tabsClose: ToolFn = async (ctx, args) => {
   return text(`Closed tab ${tabId}. ${left ? `${left} tab(s) left in the group; current tab is ${ctx.session.currentTabId}.` : 'The group has no tabs left.'}`);
 };
 
+/** True only in the test build (scripts/build.mjs --test). */
+declare const __HB_TEST__: boolean;
+
 function checkScheme(url: string): void {
   if (/^\s*javascript:/i.test(url))
     throw new ToolError('javascript: URLs are not allowed. Use run_js to run code.', 'bad_args');
@@ -97,6 +101,32 @@ async function leaveQuietly(tabId: number, d: ReturnType<typeof debuggerFor>, fo
       throw new ToolError(LEAVE, 'beforeunload');
   }
   await arm(tabId);
+}
+
+/**
+ * Page.navigate's reply ('loading' if the site is still not answering). Chrome sends none, ever, when
+ * the page starts a navigation of its own at the same moment. Then the tab either stands there
+ * loaded, or another page arrives in it while the tab goes on saying it is loading.
+ */
+async function navigateReply(navigation: Promise<any>, tabId: number, arrivedAt: () => number): Promise<any> {
+  let done = false;
+  let value: any;
+  const settled = navigation.then(v => { value = v; }, () => {}).then(() => { done = true; });
+  const started = Date.now();
+  let idleSince = 0;
+  while (Date.now() - started < 30_000) {
+    await Promise.race([settled, sleep(100)]);
+    if (done)
+      return value;
+    const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+    if (!tab)
+      return undefined;
+    idleSince = tab.status === 'complete' ? idleSince || Date.now() : 0;
+    const since = arrivedAt() || idleSince;
+    if (since && Date.now() - since >= 3000)
+      throw new ToolError('The browser did not confirm that it opened the address: the page was probably navigating by itself at that moment. Look at the tab, then call navigate again.', 'navigation_lost');
+  }
+  return 'loading';
 }
 
 export const navigate: ToolFn = async (ctx, args) => {
@@ -152,15 +182,24 @@ export const navigate: ToolFn = async (ctx, args) => {
     await leaveQuietly(tabId, d, !!args.force);
 
   let beforeUnload = false;
+  let arrivedAt = 0;
   const off = d?.onEvent((method, params) => {
     if (method === 'Page.javascriptDialogOpening' && params.type === 'beforeunload')
       beforeUnload = true;
+    if (method === 'Page.frameNavigated' && !params.frame?.parentId)
+      arrivedAt = Date.now();
   });
   try {
     if (!d) {
       await chrome.tabs.update(tabId, { url });
     } else {
-      const navigation = d.send('Page.navigate', { url, transitionType: 'typed' });
+      let navigation: Promise<any>;
+      if (__HB_TEST__ && testHooks.loseNavigateReply) {
+        testHooks.loseNavigateReply = false;
+        navigation = new Promise(() => {});
+      } else {
+        navigation = d.send('Page.navigate', { url, transitionType: 'typed' });
+      }
       const winner = await Promise.race([navigation, (async () => {
         for (let i = 0; i < 40 && !beforeUnload; i++)
           await sleep(50);
@@ -173,7 +212,9 @@ export const navigate: ToolFn = async (ctx, args) => {
         }
         await d.send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
       }
-      const result = await navigation.catch(() => undefined);
+      const result = await navigateReply(navigation, tabId, () => arrivedAt);
+      if (result === 'loading')
+        return await describeArrival(ctx.session, tabId, before.url, true);
       if (result?.errorText === 'net::ERR_BLOCKED_BY_CLIENT') {
         // A redirect met a block rule. The blocked page is on its way into the tab.
         for (let i = 0; i < 60 && !(await chrome.tabs.get(tabId)).url?.startsWith(chrome.runtime.getURL('ui/blocked.html')); i++)

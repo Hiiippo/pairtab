@@ -2,7 +2,19 @@
 // state that tools read later. Only owned tabs are ever attached.
 
 import { BINDING } from './newtabs';
-import { hostnameOf, isRestrictedUrl, sleep, ToolError } from './util';
+import { hostnameOf, isRestrictedUrl, sleep, ToolError, withTimeout } from './util';
+
+declare const __HB_TEST__: boolean;
+
+/** Chrome can leave a command unanswered for good (a page going away), so none is waited for longer. */
+const COMMAND_MS = 45_000;
+/** Test builds only: the next command of this name is never answered. */
+export const stalledCommands = new Set<string>();
+
+function command(target: chrome.debugger.DebuggerSession, method: string, params?: Record<string, unknown>): Promise<any> {
+  const reply = __HB_TEST__ && stalledCommands.delete(method) ? new Promise(() => {}) : chrome.debugger.sendCommand(target, method, params);
+  return withTimeout(reply, COMMAND_MS, `The browser did not answer within ${COMMAND_MS / 1000} seconds (${method}): the page may be stuck or changing. Look at the page before trying again.`);
+}
 
 // Chrome refuses chrome.debugger on a page that holds a frame from another extension, and drops an
 // existing attachment when one appears. Password managers do this: 1Password adds its fill menu
@@ -167,7 +179,7 @@ export class TabDebugger {
           throw new ToolError(`Cannot control tab ${this.tabId}: ${message}`);
         // Either this extension attached before its service worker restarted (then commands work),
         // or DevTools or another extension holds the tab.
-        const ours = await chrome.debugger.sendCommand({ tabId: this.tabId }, 'Runtime.evaluate', { expression: '1' }).then(() => true, () => false);
+        const ours = await command({ tabId: this.tabId }, 'Runtime.evaluate', { expression: '1' }).then(() => true, () => false);
         if (!ours)
           throw new ToolError(`Cannot control tab ${this.tabId}: DevTools or another extension is debugging it. Close DevTools on that tab and try again.`);
         break;
@@ -180,7 +192,7 @@ export class TabDebugger {
     this.attached = true;
     this.host = hostnameOf(url);
     // Not this.send(): that waits for attach() to finish.
-    const direct = (method: string, params?: Record<string, unknown>) => chrome.debugger.sendCommand({ tabId: this.tabId }, method, params);
+    const direct = (method: string, params?: Record<string, unknown>) => command({ tabId: this.tabId }, method, params);
     await Promise.all([
       direct('Page.enable'),
       direct('Runtime.enable'),
@@ -205,7 +217,7 @@ export class TabDebugger {
     const target: chrome.debugger.DebuggerSession = sessionId ? { tabId: this.tabId, sessionId } : { tabId: this.tabId };
     for (let attempt = 0; ; attempt++) {
       try {
-        return await chrome.debugger.sendCommand(target, method, params) as T;
+        return await command(target, method, params) as T;
       } catch (error: any) {
         const message = String(error?.message ?? error);
         // Another extension's frame in the page makes Chrome refuse commands (the command did not
@@ -305,9 +317,9 @@ export class TabDebugger {
     } else if (method === 'Target.attachedToTarget' && params.targetInfo?.type === 'iframe') {
       const target = { tabId: this.tabId, sessionId: params.sessionId };
       this.frameSetup.push(Promise.all([
-        chrome.debugger.sendCommand(target, 'Runtime.enable'),
-        chrome.debugger.sendCommand(target, 'Runtime.addBinding', { name: BINDING }),
-        chrome.debugger.sendCommand(target, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }),
+        command(target, 'Runtime.enable'),
+        command(target, 'Runtime.addBinding', { name: BINDING }),
+        command(target, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }),
       ]).catch(() => {}));
     } else if (method === 'Target.detachedFromTarget') {
       this.forgetContexts(params.sessionId);
