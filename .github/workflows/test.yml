@@ -1,0 +1,112 @@
+name: test
+
+# On a private repository macOS minutes cost ten times, and Windows twice, what Linux does. So there
+# a push runs Linux only. Another system: run the workflow by hand and choose it, or push a branch
+# named ci-windows/..., ci-macos/... or ci-all/.... A public repository runs all three.
+on:
+  push:
+    branches: [main, 'ci-*/**']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: System to test on
+        type: choice
+        options: [ubuntu, windows, macos, all]
+        default: ubuntu
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      os: ${{ steps.pick.outputs.os }}
+    steps:
+      - id: pick
+        env:
+          CHOSEN: ${{ inputs.os }}
+          BRANCH: ${{ github.ref_name }}
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          want="$CHOSEN"
+          if [ -z "$want" ]; then
+            case "$BRANCH" in
+              ci-ubuntu/*) want=ubuntu ;;
+              ci-windows/*) want=windows ;;
+              ci-macos/*) want=macos ;;
+              ci-all/*) want=all ;;
+              *) if [ "$PRIVATE" = true ]; then want=ubuntu; else want=all; fi ;;
+            esac
+          fi
+          if [ "$want" = all ]; then
+            echo 'os=["macos-latest","ubuntu-latest","windows-latest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo "os=[\"$want-latest\"]" >> "$GITHUB_OUTPUT"
+          fi
+
+  unit:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
+        python: ['3.9', '3.13']
+    # actions/setup-python has no 3.9 for the newest Ubuntu.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && matrix.python == '3.9' && 'ubuntu-24.04' || matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm run build
+      - run: python -m unittest discover -s test/unit
+      # The entry scripts themselves: they have to find Python and start install.py.
+      - if: runner.os != 'Windows'
+        run: sh install.sh --help
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File .\install.ps1 --help
+
+  browser:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      # Chrome for Testing: branded Chrome no longer loads an extension given on the command line.
+      - name: Get Chrome for Testing
+        shell: bash
+        run: |
+          line=$(npx --yes @puppeteer/browsers@2 install chrome@stable --path "$RUNNER_TEMP/cft" | tail -n 1)
+          echo "HB_TEST_CHROMIUM=${line#* }" >> "$GITHUB_ENV"
+      - if: runner.os == 'Linux'
+        name: Let Chrome use its sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: npm run build
+      - run: node scripts/build.mjs --test
+      # Node 22 applies --test-timeout to each test file as a whole, too: the longest takes minutes
+      # on a runner. It only guards against a hang; the tests have their own, shorter limits.
+      - name: Browser tests
+        run: node --test --test-concurrency=1 --test-timeout=600000 --test-force-exit "test/*.test.mjs"

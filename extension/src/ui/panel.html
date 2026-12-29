@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en" class="hb-root">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PairTab for Hermes</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body>
+  <div class="sr" aria-live="polite" id="live"></div>
+  <div class="panel" id="gate" hidden></div>
+  <div class="panel chat" id="panel" hidden>
+    <header class="p-head"><span id="logo"></span><span class="p-brand">PairTab for Hermes</span><span class="conn" id="conn" data-conn="retry"><i></i><span id="conn-text">Connecting</span></span></header>
+    <div class="c-top"><div class="c-bar" id="c-bar"></div><div class="c-share" id="share" role="status" hidden></div></div>
+    <main class="c-main">
+      <h1 class="sr" id="chat-h">Activity</h1>
+      <div class="sheet" id="sheet" hidden></div>
+      <div class="c-ask" id="c-ask" role="group" aria-labelledby="ask-t" hidden><p id="ask-t"></p><div class="req-act"><button type="button" class="btn" id="new-no">Keep this one</button><button type="button" class="btn" id="new-yes">Stop and start new</button></div></div>
+      <div class="c-log" id="c-log" role="log" aria-live="off" tabindex="0" hidden></div>
+      <div class="p-body" id="body" tabindex="-1">
+        <div class="stack" id="agents"></div>
+        <section class="sec" aria-labelledby="l-h"><h2 id="l-h">Activity</h2><div id="activity"></div></section>
+        <p><button type="button" class="btn sm" id="settings">Settings</button></p>
+      </div>
+    </main>
+    <footer class="c-foot" id="c-foot">
+      <button type="button" class="btn sm jump" id="newest" hidden>Go to newest</button>
+      <div id="c-strips"></div>
+      <div class="p-foot" id="foot" hidden></div>
+      <div class="comp" id="comp" hidden><label for="msg" class="cut" id="msg-label"></label><textarea id="msg" rows="1" maxlength="20000" aria-describedby="msg-h" autocomplete="off"></textarea><button type="button" class="btn tall" id="send">Send</button><p class="turn-note" id="msg-h"></p><p class="turn-note" id="msg-mode" hidden></p></div>
+    </footer>
+  </div>
+  <script src="panel.js"></script>
+</body>
+</html>

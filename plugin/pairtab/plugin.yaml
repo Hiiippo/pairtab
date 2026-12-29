@@ -1,0 +1,5 @@
+name: pairtab
+version: 0.9.0
+description: Replaces browser_exec with one tool that drives your own visible Chrome, with approvals and Stop.
+capabilities:
+  - tools.override

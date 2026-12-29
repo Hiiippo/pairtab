@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Dialog swap</title></head><body>
+<p id="st">none</p>
+<script>
+// The same question, about something else after a reload at the same address. It opens on its own.
+setTimeout(() => {
+  const what = sessionStorage.getItem('seen') ? 'second' : 'first';
+  sessionStorage.setItem('seen', '1');
+  if (confirm('Delete all files?')) document.getElementById('st').textContent = 'accepted ' + what;
+  else document.getElementById('st').textContent = 'dismissed ' + what;
+}, 300);
+</script>
+</body></html>

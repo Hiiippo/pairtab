@@ -1,0 +1,28 @@
+<!doctype html><meta charset="utf-8"><title>Around a frame</title>
+<style>body{margin:0}iframe{width:520px;height:420px;border:0}</style>
+<!-- Holds whatever ?src= names, so frames can be nested across the two origins. -->
+<iframe id="f" title="Widget"></iframe>
+<script>
+const q = new URLSearchParams(location.search);
+document.getElementById('f').src = q.get('src');
+if (q.has('scale'))
+  document.getElementById('f').style.cssText = `transform: scale(${q.get('scale')}); transform-origin: 0 0`;
+// Something of this page over the frame, at ?cover: by default in the frame's "Delete account" place.
+const cover = () => {
+  const d = document.body.appendChild(document.createElement('div'));
+  d.setAttribute('role', 'button');
+  d.textContent = 'Basket';
+  d.style.cssText = `position:absolute;left:6px;top:${q.get('top') ?? 52}px;width:200px;height:40px;background:#cfc`;
+};
+if (q.get('cover') === 'now')
+  cover();
+// Or only once a drag has started in the frame: the cover appears, or the frame moves.
+addEventListener('message', e => {
+  if (e.data !== 'held')
+    return;
+  if (q.get('cover') === 'later')
+    cover();
+  if (q.has('shift'))
+    document.getElementById('f').style.marginTop = '-46px';
+});
+</script>

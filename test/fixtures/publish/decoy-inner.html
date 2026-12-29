@@ -1,0 +1,8 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Inner</title></head><body>
+<button id="b" style="width:200px;height:40px"></button>
+<script>
+const b = document.getElementById('b');
+b.textContent = new URLSearchParams(location.search).get('label');
+b.onclick = () => { b.textContent = 'PRESSED'; };
+</script>
+</body></html>

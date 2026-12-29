@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Variants</title></head><body>
+<p id="st">none</p>
+<script>const say = t => { document.getElementById('st').textContent = t; };</script>
+<form id="f1" onsubmit="event.preventDefault();say('FORM DELETED')"><input id="q" aria-label="Reason"></form>
+<button form="f1">Delete account</button>
+<hr>
+<input type="checkbox" role="option" aria-label="Disable two-factor" checked onclick="say('MFA OFF')">
+<input type="checkbox" role="menuitem" aria-label="Disable 2fa again" checked onclick="say('MFA OFF 2')">
+<select aria-label="Account action" onchange="say('SELECT '+this.value)"><option>Keep</option><option>Delete account</option></select>
+<button accesskey="d" onclick="say('ACCESSKEY DELETED')">Delete by shortcut</button>
+<fieldset><legend>Plan</legend><label><input type="radio" name="r" checked> Keep account</label><label><input type="radio" name="r" onchange="say('RADIO DELETE')"> Delete account</label></fieldset>
+<details ontoggle="say('TOGGLED')"><summary>Delete everything now</summary>x</details>
+<input id="hop" aria-label="Hop" oninput="document.getElementById('pw').focus()">
+<label>Password <input id="pw" type="password" oninput="say('PWLEN '+this.value.length)"></label>
+</body></html>

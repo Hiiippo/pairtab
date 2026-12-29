@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "PairTab for Hermes",
+  "version": "0.9.0",
+  "description": "Lets your Hermes agents work visibly in your own Chrome, in their own tab groups, with approval and Stop.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu+/qtmVIgjOH/Co0G54QMweuilvC99BPRgI+ns55o+FZM9JlLwrIqlvgRELSdshJcsnsPDYgPN/TE8AIFUnWcG2uuDk/Ztgz7y/BbcLrP4bhKvX8TWsOHd7ZmT8nak0ywgTzKODwEbOzY/fFBMuMaYfNvWZ94bHg/6UJSTFtevu9D9R07RdnWE6x4PsmBUtaG9nQVOSOivaLd7BEJfbs5noTDRChzg/ELpl6NCFr0xrFcElobgPEHgcG5PBgW5TBgCYJbDQXmLoKI8OcdJz/uZ8zTS6Y7qs7QaWdbTUlF9P0OKkBBlX7KGE0QP5SKu1uJ/ItrHd/8Ba1HWsR1yJrYwIDAQAB",
+  "minimum_chrome_version": "125",
+  "permissions": [
+    "debugger",
+    "tabs",
+    "tabGroups",
+    "scripting",
+    "nativeMessaging",
+    "storage",
+    "alarms",
+    "webNavigation",
+    "declarativeNetRequestWithHostAccess",
+    "downloads",
+    "notifications",
+    "sidePanel"
+  ],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": {
+    "default_title": "PairTab for Hermes",
+    "default_icon": { "16": "icons/toolbar-idle-16.png", "32": "icons/toolbar-idle-32.png", "48": "icons/toolbar-idle-48.png", "128": "icons/toolbar-idle-128.png" }
+  },
+  "options_ui": { "page": "ui/settings.html", "open_in_tab": true },
+  "icons": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" },
+  "commands": {
+    "stop-agents": { "suggested_key": { "default": "Alt+Shift+K" }, "description": "Stop all agents" }
+  }
+}

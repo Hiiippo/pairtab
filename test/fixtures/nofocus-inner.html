@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>Frame of another site</title>
+<a href="popup-target.html?a=frame" target="_blank">Frame link</a>
+<!-- Says what reached this frame (the button's name shows in the outline), so that a press that
+     never arrived can be told from a click that was swallowed. -->
+<button id="saw">saw</button>
+<script>
+const saw = t => { document.getElementById('saw').textContent += ' ' + t; };
+addEventListener('mousedown', () => saw('mousedown'), true);
+addEventListener('click', e => setTimeout(() => saw(e.defaultPrevented ? 'click-taken' : 'click')), true);
+</script>

@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Choices</title></head><body>
+<p id="st">none</p>
+<script>const say = t => { document.getElementById('st').textContent = t; };</script>
+<input aria-label="Before account">
+<select aria-label="Account action" onchange="say('CHOSE '+this.value)"><option>Keep</option><option>Delete account</option></select>
+<input aria-label="Before country">
+<select aria-label="Country" id="country"><option>Austria</option><option>Denmark</option></select>
+<input aria-label="Before menu">
+<div role="listbox" tabindex="0" aria-label="Project" onkeydown="if(event.key==='d')say('CHOSE Delete project')">
+  <div role="option">Keep project</div><div role="option">Delete project</div>
+</div>
+</body></html>

@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><title>No focus</title>
+<p><a href="popup-target.html?a=link" target="_blank">Blank link</a></p>
+<p><a href="popup-target.html?a=opener" target="_blank" rel="opener">Opener link</a></p>
+<p><button onclick="window.w = window.open('popup-target.html?a=open')">Window open</button></p>
+<p><button onclick="window.open('popup-target.html?a=sized', 'x', 'width=400,height=300')">Sized popup</button></p>
+<p><button onclick="setTimeout(() => window.open('popup-target.html?a=late'), 300)">Late popup</button></p>
+<p><button onclick="const w = window.open(); w.location.href = 'popup-target.html?a=later'">Open then set address</button></p>
+<form action="popup-target.html" target="_blank"><input type="hidden" name="a" value="form"><button>Form in new tab</button></form>
+<form action="/upload" method="post" target="_blank"><input type="hidden" name="a" value="post"><button>Look up in new tab</button></form>
+<p><a href="popup-target.html?a=named" target="named">Named target link</a></p>
+<p><a href="popup-target.html?a=stopped" target="_blank" onclick="event.stopPropagation()">Link that stops its click</a></p>
+<p><button onclick="const a = document.createElement('a'); a.href = 'popup-target.html?a=detached'; a.target = '_blank'; a.click()">Detached link</button></p>
+<p><a href="popup-target.html?a=plain">Plain link</a></p>
+<p><button onclick="alert('hello')">Alert</button></p>
+<p><button onclick="window.focus(); window.print()">Focus and print</button></p>
+<iframe id="other" width="400" height="80" title="other site"></iframe>
+<script>document.getElementById('other').src = location.origin.replace('127.0.0.1', 'localhost') + '/nofocus-inner.html';</script>

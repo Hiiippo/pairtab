@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in</title></head>
+<body>
+<h1>Sign in</h1>
+<p><label>Email <input id="user" autocomplete="username"></label></p>
+<p><label>Password <input id="pw" type="password"></label></p>
+<p><label>Card number <input id="card" name="cardNumber"></label></p>
+<p><label>Saved card <input id="saved" autocomplete="cc-number" value="4111111111111111"></label></p>
+<p><input id="cvc" autocomplete="cc-csc" aria-label="Three digits"></p>
+<p><label>Verification code <input id="otp" inputmode="numeric"></label></p>
+<p><label>Discount code <input id="promo"></label></p>
+<p><label>Start <input id="auto" oninput="if (this.value.length >= 3) document.getElementById('pw').focus()"></label></p>
+<iframe id="frame" title="Payment fields" srcdoc="<label>CVC <input id='inner' name='cvc'></label>" width="300" height="60"></iframe>
+</body></html>

@@ -1,0 +1,22 @@
+PairTab
+Copyright 2026 the PairTab authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It is a modified fork of Agent in Chrome (https://github.com/TyrellD1/agent-in-chrome),
+commit a9ca763da5ccde9a5dedd620b1a3b9804330a130, Copyright 2026 Tyrell Downer, Apache-2.0.
+What still applies from the original NOTICE follows below. Main changes in this fork: the Node native host,
+MCP server and CLI were replaced by a small Python host and a Hermes plugin; program launching,
+scheduled tasks, workflow recording and GIF recording were removed; approvals can only be given by
+the user; typing into password, card and code fields is refused; a side panel, audit log, download
+guard and macOS installer were added; the extension has its own name, key and tool names.
+
+The tab ownership and tab group design (one owner per tab, a tab group per session, ownership
+changes in one place, claiming popups opened by owned tabs) follows Microsoft's Playwright browser
+extension (https://github.com/microsoft/playwright, packages/extension), which is licensed under
+the Apache License, Version 2.0. The implementation is new; a few small idioms follow Playwright's
+(for example, detaching debuggers left over from a previous service worker).
+
+Agent in Chrome's original tool names and parameters matched Anthropic's Claude in Chrome
+extension. This fork exposes its own single tool instead. This project is independent and is not
+affiliated with or endorsed by Anthropic, Google or Nous Research.

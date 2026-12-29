@@ -1,0 +1,19 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Unclear</title>
+<style>ul{padding:0;list-style:none}[role=button]{display:inline-block;padding:4px 24px;border:1px solid}button{min-width:80px;min-height:24px}</style></head><body>
+<p id="st">none</p>
+<script>const say = t => { document.getElementById('st').textContent = t; };</script>
+<!-- Only the outer control's label is sensitive; the click lands on the harmless button inside. -->
+<ul>
+  <li>Report <div role="button" tabindex="0" aria-label="Delete report"><button onclick="say('removed wrapped a')">Go</button></div></li>
+  <li>Report <div role="button" tabindex="0" aria-label="Delete report"><button onclick="say('removed wrapped b')">Go</button></div></li>
+</ul>
+<!-- No names at all: nothing but the id says what they do, and they sit in the same words. -->
+<ul>
+  <li>Backup <button id="delete-a" onclick="say('removed unnamed a')"></button></li>
+  <li>Backup <button id="delete-b" onclick="say('removed unnamed b')"></button></li>
+</ul>
+<!-- One unnamed sensitive control next to a harmless unnamed one is still asked about. -->
+<ul>
+  <li>Draft <button id="delete-draft" onclick="say('removed draft')"></button> <button id="more" onclick="say('removed nothing')"></button></li>
+</ul>
+</body></html>

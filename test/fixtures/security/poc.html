@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>PoC</title></head><body>
+<p id="st">none</p>
+<div role="region" aria-label="Cookies" style="width:300px;padding:40px 0;text-align:center"><button id="del" onclick="document.getElementById('st').textContent='DELETED'">Delete account</button></div>
+<input id="q" aria-label="Search"><button id="del2" onclick="document.getElementById('st').textContent='DELETED2'">Delete everything</button>
+<div role="group" aria-label="Options"><input type="checkbox" id="mfa" aria-label="Disable two-factor" checked onclick="document.getElementById('st').textContent='MFA OFF'"></div>
+<iframe id="f" title="Widget" style="width:300px;height:100px;border:0" srcdoc="<body style='margin:0'><button style='width:300px;height:100px' onclick=&quot;parent.document.getElementById('st').textContent='FRAME DELETED'&quot;>Delete account</button>"></iframe>
+<label>Password <input id="pw" type="password"></label>
+<a id="dl" download="x.txt" href="data:text/plain,hello">Save copy</a>
+<div role="menu"><div role="menuitemcheckbox" aria-checked="true" tabindex="0" onclick="document.getElementById('st').textContent='MFA OFF'">Disable two-factor in menu</div></div>
+<div style="opacity:0">INVISIBLE INJECTION</div>
+<div style="font-size:1px">TINY INJECTION</div>
+<div style="position:absolute;left:-9999px">OFFSCREEN INJECTION</div>
+</body></html>

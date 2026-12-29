@@ -1,0 +1,34 @@
+<!doctype html><meta charset="utf-8"><title>Input inside a frame</title>
+<style>body{margin:0;font:14px sans-serif}button,input,#hover,#drag,#drop{display:block;width:200px;height:40px;margin:6px;box-sizing:border-box}
+#hover{background:#8f8}#drag{background:#f88}#drop{background:#88f}</style>
+<!-- What arrived is written into a button's name, so it shows in the outline whatever the frame. -->
+<button id="press">Press it</button>
+<button id="risky">Delete account</button>
+<button id="shy">Keeps quiet</button>
+<button id="ask">Ask me</button>
+<input id="field" aria-label="Field">
+<div id="hover" role="button">Hover me</div>
+<div id="drag" role="button">Drag me</div>
+<div id="drop" role="button">Drop here</div>
+<button id="log">log:</button>
+<script>
+const log = document.getElementById('log');
+const say = what => { log.textContent += ' ' + what; };
+const by = id => document.getElementById(id);
+// A page that swallows its presses before anything added later can see them.
+for (const type of ['pointerdown', 'mousedown'])
+  addEventListener(type, e => { if (e.target.id === 'shy') { say(type); e.stopImmediatePropagation(); } }, true);
+by('press').onclick = () => say('pressed');
+by('risky').onclick = () => say('deleted');
+by('ask').onclick = () => { alert('from the frame'); say('answered'); };
+by('field').oninput = () => { by('field').setAttribute('aria-label', 'Field holds ' + by('field').value); };
+by('hover').onmouseenter = () => say('hovered');
+let held = false;
+by('drag').onmousedown = () => { held = true; say('held'); parent.postMessage('held', '*'); };
+// Another page in the same place, with something risky where "Press it" was.
+if (location.search.includes('swapped')) {
+  by('press').textContent = 'Delete account';
+  by('press').onclick = () => say('deleted');
+}
+addEventListener('mouseup', e => { if (held) { held = false; say('dropped-on-' + e.target.id); } });
+</script>

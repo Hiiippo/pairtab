@@ -1,0 +1,142 @@
+/* PairTab: design tokens, Phase 1
+   Authoritative source. index.html carries an identical inlined copy.
+   Put class="hb-root" on the side panel's <html> and on the first element
+   INSIDE the on-page shadow root (never on the shadow host, where page CSS can reach it).
+   Theme follows the system. data-theme="light|dark" forces one. */
+
+.hb-root {
+  /* Type: system faces only */
+  --hb-font: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "Noto Sans", sans-serif;
+  --hb-font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Noto Sans Mono", monospace;
+  --hb-text-meta: 13px;      /* times, hosts, hints: the smallest size used */
+  --hb-text-body: 14px;      /* activity, labels, buttons */
+  --hb-text-now: 17px;       /* current action, card question */
+  --hb-lh-tight: 1.3;
+  --hb-lh-body: 1.5;
+  --hb-weight-body: 400;
+  --hb-weight-strong: 600;
+
+  /* Space: 4 px rhythm */
+  --hb-1: 4px;
+  --hb-2: 8px;
+  --hb-3: 12px;
+  --hb-4: 16px;
+  --hb-5: 20px;
+  --hb-6: 24px;
+
+  /* Shape */
+  --hb-radius-ctl: 4px;      /* buttons, rows */
+  --hb-radius-box: 6px;      /* card, tab, notice */
+
+  /* Control sizes */
+  --hb-ctl-sm: 32px;         /* on-page tab buttons */
+  --hb-ctl: 40px;            /* card buttons */
+  --hb-ctl-lg: 44px;         /* panel Stop */
+  --hb-tab-h: 40px;          /* on-page Stop tab */
+  --hb-card-w: 392px;
+  --hb-panel-min: 320px;
+  --hb-panel-max: 520px;
+
+  /* On-page frame. Fixed colours: the overlay cannot know the page behind it.
+     Dark and light hairlines sit either side of the signal line, so at least one
+     of them reaches 4.1:1 against any solid page colour. */
+  --hb-frame-signal: #1FB5A2;
+  --hb-frame-wait: #F0A020;
+  --hb-frame-dark: #06201D;
+  --hb-frame-light: #FFFFFF;
+  --hb-frame-line: 2px;      /* signal line; 4 px total with both hairlines */
+  --hb-corner-len: 28px;
+  --hb-corner-th: 6px;
+  --hb-corner-len-wait: 40px;
+
+  /* Toolbar icons. Mid tones: 3:1 or better on #FFFFFF, #F1F3F4, #35363A and #3C3C3C */
+  --hb-icon-idle: #808C8A;
+  --hb-icon-working: #169A88;
+  --hb-icon-waiting: #C47805;
+  --hb-icon-error: #EB574C;
+
+  /* Motion */
+  --hb-dur-small: 160ms;     /* hover, press */
+  --hb-dur-in: 220ms;        /* card, notice, tab arriving */
+  --hb-dur-grip: 240ms;      /* corners tighten once per action */
+  --hb-dur-cursor: 360ms;    /* agent cursor travel */
+  --hb-ring-hold: 600ms;     /* click ring lifetime, same with reduced motion */
+  --hb-ease-out: cubic-bezier(.2, .7, .2, 1);
+
+  /* Layers, inside the overlay's own shadow root */
+  --hb-z-frame: 1;
+  --hb-z-target: 2;
+  --hb-z-cursor: 3;
+  --hb-z-dock: 4;
+
+  /* Light theme */
+  color-scheme: light;
+  --hb-bg: #F2F5F5;
+  --hb-surface: #FFFFFF;
+  --hb-sunken: #E8EEED;
+  --hb-ink: #12201F;
+  --hb-muted: #4F5F5D;
+  --hb-line: #D0DAD8;        /* dividers only */
+  --hb-ctl-line: #73827F;    /* control outlines, 3:1 */
+  --hb-signal: #0A7568;      /* working, focus */
+  --hb-wait: #8A5200;        /* waiting for you */
+  --hb-err: #B3261E;         /* error only, never Stop */
+  --hb-solid: #12201F;       /* Stop and Deny fill */
+  --hb-solid-hover: #2B3F3C;
+  --hb-on-solid: #FFFFFF;
+  --hb-shadow: 0 0 0 1px #FFFFFF, 0 6px 20px rgb(6 32 29 / .28), 0 1px 3px rgb(6 32 29 / .3);
+}
+
+@media (prefers-color-scheme: dark) {
+  .hb-root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --hb-bg: #111716;
+    --hb-surface: #1A2221;
+    --hb-sunken: #0C1110;
+    --hb-ink: #E9F0EF;
+    --hb-muted: #A3B4B1;
+    --hb-line: #34423F;
+    --hb-ctl-line: #768784;
+    --hb-signal: #4BD0BC;
+    --hb-wait: #F2B144;
+    --hb-err: #FF9088;
+    --hb-solid: #E9F0EF;
+    --hb-solid-hover: #C9D6D3;
+    --hb-on-solid: #12201F;
+    --hb-shadow: 0 0 0 1px #06201D, 0 6px 20px rgb(0 0 0 / .5), 0 1px 3px rgb(0 0 0 / .5);
+  }
+}
+
+.hb-root[data-theme="dark"] {
+  color-scheme: dark;
+  --hb-bg: #111716;
+  --hb-surface: #1A2221;
+  --hb-sunken: #0C1110;
+  --hb-ink: #E9F0EF;
+  --hb-muted: #A3B4B1;
+  --hb-line: #34423F;
+  --hb-ctl-line: #768784;
+  --hb-signal: #4BD0BC;
+  --hb-wait: #F2B144;
+  --hb-err: #FF9088;
+  --hb-solid: #E9F0EF;
+  --hb-solid-hover: #C9D6D3;
+  --hb-on-solid: #12201F;
+  --hb-shadow: 0 0 0 1px #06201D, 0 6px 20px rgb(0 0 0 / .5), 0 1px 3px rgb(0 0 0 / .5);
+}
+
+/* Reduced motion: shapes, colours and the click ring stay; movement goes. */
+@media (prefers-reduced-motion: reduce) {
+  .hb-root {
+    --hb-dur-small: 0ms;
+    --hb-dur-in: 0ms;
+    --hb-dur-grip: 0ms;
+    --hb-dur-cursor: 0ms;
+  }
+}
+.hb-root[data-motion="reduce"] {
+  --hb-dur-small: 0ms;
+  --hb-dur-in: 0ms;
+  --hb-dur-grip: 0ms;
+  --hb-dur-cursor: 0ms;
+}

@@ -1,0 +1,1903 @@
+// The page agent. Injected on demand into each frame of a session's tab, in the extension's
+// isolated world. It builds the page outline with ref ids, finds elements, extracts text and fills
+// forms. Refs map to elements through WeakRefs, so they live as long as the element does.
+
+import { classifyRisk } from '../background/risk';
+import { isSensitiveField } from './sensitive';
+
+type Opts = Record<string, any>;
+
+interface Item { depth: number; line?: string; frame?: string }
+
+(() => {
+  const g = globalThis as any;
+  if (g.__hb)
+    return;
+
+  const INDICATOR_ATTR = 'data-hb-indicator';
+  const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'META', 'LINK', 'BASE', 'TITLE']);
+  const INLINE_TAGS = new Set(['B', 'I', 'EM', 'STRONG', 'SPAN', 'SMALL', 'CODE', 'MARK', 'ABBR', 'SUP', 'SUB', 'TIME', 'U', 'S', 'Q', 'CITE', 'KBD', 'VAR', 'SAMP', 'DFN', 'BDI', 'BDO', 'DEL', 'INS', 'FONT', 'BR', 'WBR', 'DATA', 'BIG', 'TT', 'STRIKE']);
+  const INTERACTIVE_ROLES = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'option', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem', 'clickable']);
+  const NAME_FROM_CONTENT = new Set(['button', 'link', 'heading', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem', 'cell', 'columnheader', 'rowheader', 'tooltip', 'switch', 'checkbox', 'radio', 'clickable', 'gridcell', 'legend', 'caption', 'summary']);
+  const LEAF_ROLES = new Set(['button', 'link', 'heading', 'textbox', 'searchbox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'img', 'option', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'progressbar', 'meter', 'clickable', 'separator']);
+  const STRUCTURAL_ROLES = new Set(['navigation', 'main', 'banner', 'contentinfo', 'complementary', 'region', 'form', 'search', 'dialog', 'alertdialog', 'alert', 'status', 'list', 'listitem', 'table', 'row', 'cell', 'columnheader', 'rowheader', 'grid', 'gridcell', 'tablist', 'tabpanel', 'menu', 'menubar', 'toolbar', 'tree', 'group', 'radiogroup', 'article', 'figure', 'iframe', 'combobox', 'listbox', 'video', 'audio', 'details', 'heading', 'img', 'tooltip', 'log', 'marquee', 'timer', 'feed', 'note', 'definition', 'term', 'math', 'application', 'document', 'paragraph', 'blockquote', 'caption', 'legend', 'summary']);
+  const INTERACTIVE_SELECTOR = 'a[href],button,input,select,textarea,[role],[tabindex],[contenteditable=""],[contenteditable="true"],img,svg,iframe,summary,label';
+
+  const state = {
+    counter: 0,
+    refToEl: new Map<string, WeakRef<Element>>(),
+    elToRef: new WeakMap<Element, string>(),
+    prefix: 'ref_',
+  };
+
+  // Frame identity: a name for each <iframe> element that never leaves this isolated world. The
+  // background learns through DevTools which child frame each element holds.
+  const frameTokens = new WeakMap<Element, string>();
+  function tokenFor(el: Element): string {
+    let token = frameTokens.get(el);
+    if (!token) {
+      token = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      frameTokens.set(el, token);
+    }
+    return token;
+  }
+
+  class AgentError extends Error {
+    code: string;
+    constructor(message: string, code = 'page_error') {
+      super(message);
+      this.code = code;
+    }
+  }
+
+  // ── refs ──
+
+  function refFor(el: Element): string {
+    let ref = state.elToRef.get(el);
+    if (!ref) {
+      ref = state.prefix + (++state.counter);
+      state.elToRef.set(el, ref);
+      state.refToEl.set(ref, new WeakRef(el));
+    }
+    return ref;
+  }
+
+  function elFor(ref: string): Element {
+    const el = state.refToEl.get(ref)?.deref();
+    if (!el) {
+      throw new AgentError(state.refToEl.has(ref) || /^ref_/.test(ref) && Number(ref.split('_').pop()) <= state.counter
+        ? `${ref} no longer exists on the page (it changed). Call outline_page or find again to get fresh refs.`
+        : `${ref} is not a known ref on this page. Call outline_page or find to get refs.`, 'stale_ref');
+    }
+    if (!el.isConnected)
+      throw new AgentError(`${ref} was removed from the page. Call outline_page or find again to get fresh refs.`, 'stale_ref');
+    return el;
+  }
+
+  // ── tree walking (composed tree: shadow roots and slots) ──
+
+  function shadowRootOf(el: Element): ShadowRoot | null {
+    if (el.shadowRoot)
+      return el.shadowRoot;
+    try {
+      return (chrome as any).dom?.openOrClosedShadowRoot?.(el) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function childrenOf(node: Node): Node[] {
+    if (node instanceof Element) {
+      const root = shadowRootOf(node);
+      if (root)
+        return Array.from(root.childNodes);
+      if (node.tagName === 'SLOT') {
+        const assigned = (node as HTMLSlotElement).assignedNodes({ flatten: true });
+        if (assigned.length)
+          return assigned;
+      }
+    }
+    return Array.from(node.childNodes);
+  }
+
+  function isHidden(el: Element): boolean {
+    if (el.hasAttribute(INDICATOR_ATTR))
+      return true;
+    const anyEl = el as any;
+    if (typeof anyEl.checkVisibility === 'function') {
+      if (anyEl.checkVisibility({ visibilityProperty: true }))
+        return false;
+      // display: contents has no box but its children can be visible.
+      return getComputedStyle(el).display !== 'contents';
+    }
+    const style = getComputedStyle(el);
+    return style.display === 'none' || style.visibility === 'hidden';
+  }
+
+  function inViewport(el: Element): boolean {
+    const r = el.getBoundingClientRect();
+    return r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth && r.width > 0 && r.height > 0;
+  }
+
+  // ── roles and names ──
+
+  function roleOf(el: Element): string {
+    const explicit = el.getAttribute('role')?.trim().split(/\s+/)[0];
+    if (explicit && explicit !== 'none' && explicit !== 'presentation' && explicit !== 'generic')
+      return explicit;
+    if (explicit === 'none' || explicit === 'presentation')
+      return '';
+    const tag = el.tagName;
+    switch (tag) {
+      case 'A': case 'AREA': return el.hasAttribute('href') ? 'link' : '';
+      case 'BUTTON': return 'button';
+      case 'SUMMARY': return 'button';
+      case 'SELECT': {
+        const s = el as HTMLSelectElement;
+        return s.multiple || s.size > 1 ? 'listbox' : 'combobox';
+      }
+      case 'OPTION': return 'option';
+      case 'TEXTAREA': return 'textbox';
+      case 'INPUT': {
+        const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+        switch (type) {
+          case 'hidden': return '';
+          case 'button': case 'submit': case 'reset': case 'image': return 'button';
+          case 'checkbox': return (el as HTMLElement).getAttribute('switch') !== null ? 'switch' : 'checkbox';
+          case 'radio': return 'radio';
+          case 'range': return 'slider';
+          case 'number': return 'spinbutton';
+          case 'search': return 'searchbox';
+          case 'file': return 'button';
+          case 'color': return 'button';
+          default: return el.hasAttribute('list') ? 'combobox' : 'textbox';
+        }
+      }
+      case 'IMG': {
+        const alt = el.getAttribute('alt');
+        return alt === '' && !el.hasAttribute('aria-label') ? '' : 'img';
+      }
+      case 'SVG': case 'svg': return el.getAttribute('aria-label') || el.querySelector(':scope > title') ? 'img' : '';
+      case 'H1': case 'H2': case 'H3': case 'H4': case 'H5': case 'H6': return 'heading';
+      case 'NAV': return 'navigation';
+      case 'MAIN': return 'main';
+      case 'HEADER': return el.closest('article,aside,main,nav,section') ? '' : 'banner';
+      case 'FOOTER': return el.closest('article,aside,main,nav,section') ? '' : 'contentinfo';
+      case 'ASIDE': return 'complementary';
+      case 'FORM': return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') || el.hasAttribute('name') ? 'form' : '';
+      case 'SECTION': return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') ? 'region' : '';
+      case 'SEARCH': return 'search';
+      case 'UL': case 'OL': case 'MENU': return 'list';
+      case 'LI': return el.parentElement && /^(UL|OL|MENU)$/.test(el.parentElement.tagName) ? 'listitem' : '';
+      case 'TABLE': return 'table';
+      case 'TR': return 'row';
+      case 'TH': return el.getAttribute('scope') === 'row' ? 'rowheader' : 'columnheader';
+      case 'TD': return 'cell';
+      case 'DIALOG': return 'dialog';
+      case 'DETAILS': return 'group';
+      case 'FIELDSET': return 'group';
+      case 'PROGRESS': return 'progressbar';
+      case 'METER': return 'meter';
+      case 'IFRAME': case 'FRAME': return 'iframe';
+      case 'VIDEO': return 'video';
+      case 'AUDIO': return 'audio';
+      case 'ARTICLE': return 'article';
+      case 'FIGURE': return 'figure';
+      case 'HR': return 'separator';
+      case 'BLOCKQUOTE': return 'blockquote';
+    }
+    if ((el as HTMLElement).isContentEditable && !(el.parentElement as HTMLElement | null)?.isContentEditable)
+      return 'textbox';
+    return '';
+  }
+
+  function clean(s: string | null | undefined, max = 100): string {
+    if (!s)
+      return '';
+    const t = s.replace(/\s+/g, ' ').trim();
+    return t.length > max ? t.slice(0, max - 1) + '…' : t;
+  }
+
+  // ── text the owner cannot see ──
+  // Page output (outline, find, page text) leaves it out, so a page cannot hand the agent instructions
+  // the owner does not see. Names used by the safety checks keep it: hidden words there only add care.
+
+  let visibleOnly = false;
+
+  /** Run a page-output method with invisible text left out. */
+  function forOutput<T>(fn: () => T): T {
+    visibleOnly = true;
+    try {
+      return fn();
+    } finally {
+      visibleOnly = false;
+    }
+  }
+
+  /** Transparent, clipped away or pushed off the page: the element and everything in it. */
+  function isInvisible(el: Element): boolean {
+    // Custom checkboxes and file pickers are often transparent on purpose, and hold no page text.
+    if (/^(INPUT|SELECT|TEXTAREA|OPTION|OPTGROUP|BODY|HTML)$/.test(el.tagName))
+      return false;
+    const s = getComputedStyle(el);
+    if (s.display === 'contents')
+      return false;
+    if (Number(s.opacity) < 0.05 || parseFloat(s.textIndent) <= -999 || /^inset\((50|100)%/.test(s.clipPath) || s.clip === 'rect(0px, 0px, 0px, 0px)')
+      return true;
+    const r = el.getBoundingClientRect();
+    if (s.overflow !== 'visible' && s.display !== 'inline' && (r.width <= 2 || r.height <= 2))
+      return true;
+    return (s.position === 'absolute' || s.position === 'fixed') && r.width > 0 && (r.right + scrollX <= 0 || r.bottom + scrollY <= 0);
+  }
+
+  /** Whether text directly inside this element can be read: not tiny, not transparent. */
+  function showsText(el: Element | null): boolean {
+    if (!el)
+      return true;
+    const s = getComputedStyle(el) as CSSStyleDeclaration & { webkitBackgroundClip?: string };
+    if (parseFloat(s.fontSize) < 4)
+      return false;
+    const transparent = s.color === 'transparent' || /^rgba\(.*, 0\)$/.test(s.color);
+    return !transparent || s.backgroundClip === 'text' || s.webkitBackgroundClip === 'text';
+  }
+
+  const leaveOut = (el: Element) => isHidden(el) || isInvisible(el);
+
+  /** innerText without the invisible parts, keeping line breaks as they are in the source. */
+  function visibleInner(el: Element): string {
+    let t = '';
+    const walk = (node: Node, parent: Element) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (showsText(parent))
+          t += node.textContent;
+        return;
+      }
+      if (!(node instanceof Element) || SKIP_TAGS.has(node.tagName) || node !== el && leaveOut(node))
+        return;
+      for (const child of childrenOf(node))
+        walk(child, node);
+      if (node.tagName === 'BR' || node !== el && /^(DIV|P|LI)$/.test(node.tagName))
+        t += '\n';
+    };
+    walk(el, el);
+    return t;
+  }
+
+  function textOf(el: Element, max = 200, drop?: (node: Element) => boolean): string {
+    let t = '';
+    const walk = (node: Node) => {
+      if (t.length > max || drop && node instanceof Element && drop(node))
+        return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (!visibleOnly || showsText(node.parentElement))
+          t += node.textContent;
+        return;
+      }
+      if (!(node instanceof Element))
+        return;
+      if (SKIP_TAGS.has(node.tagName) || node.hasAttribute(INDICATOR_ATTR))
+        return;
+      if (node !== el && (visibleOnly ? leaveOut(node) : isHidden(node)))
+        return;
+      const label = node.getAttribute('aria-label');
+      if (label && node !== el && !visibleOnly) {
+        t += ` ${label} `;
+        return;
+      }
+      if (node.tagName === 'IMG') {
+        t += ` ${node.getAttribute('alt') ?? ''} `;
+        return;
+      }
+      if (node.tagName === 'INPUT' && node !== el) {
+        const input = node as HTMLInputElement;
+        if (['button', 'submit', 'reset'].includes(input.type))
+          t += ` ${input.value} `;
+        return;
+      }
+      const block = node !== el && /^(DIV|P|LI|TR|BR|H[1-6])$/.test(node.tagName);
+      if (block)
+        t += ' ';
+      for (const child of childrenOf(node))
+        walk(child);
+      if (block)
+        t += ' ';
+    };
+    walk(el);
+    return clean(t, max);
+  }
+
+  function byIds(el: Element, attr: string): string {
+    const ids = el.getAttribute(attr);
+    if (!ids)
+      return '';
+    const root = el.getRootNode() as Document | ShadowRoot;
+    return ids.split(/\s+/).map(id => {
+      const target = (root.getElementById ? root.getElementById(id) : null) ?? document.getElementById(id);
+      return target ? (target.getAttribute('aria-label') || textOf(target)) : '';
+    }).join(' ');
+  }
+
+  /**
+   * In page output a control whose only name is visually hidden (an icon button with a
+   * screen-reader label) keeps that name; other elements show visible text only.
+   */
+  function nameOf(el: Element, role: string): string {
+    const name = rawName(el, role);
+    if (name || !visibleOnly || !isInteractive(el, role))
+      return name;
+    visibleOnly = false;
+    try {
+      return rawName(el, role);
+    } finally {
+      visibleOnly = true;
+    }
+  }
+
+  function rawName(el: Element, role: string): string {
+    const labelledBy = byIds(el, 'aria-labelledby');
+    if (labelledBy.trim())
+      return clean(labelledBy);
+    const aria = el.getAttribute('aria-label');
+    if (aria?.trim())
+      return clean(aria);
+    const tag = el.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'METER' || tag === 'PROGRESS') {
+      const input = el as HTMLInputElement;
+      if (tag === 'INPUT' && ['button', 'submit', 'reset'].includes(input.type))
+        return clean(input.value || (input.type === 'submit' ? 'Submit' : input.type === 'reset' ? 'Reset' : ''));
+      if (tag === 'INPUT' && input.type === 'image')
+        return clean(input.alt || input.value || 'Submit');
+      const labels = input.labels ? Array.from(input.labels).map(l => textOf(l)).join(' ') : '';
+      if (labels.trim())
+        return clean(labels);
+      const wrapping = el.closest('label');
+      if (wrapping)
+        return clean(textOf(wrapping));
+      if (input.title)
+        return clean(input.title);
+      if (tag === 'INPUT' && input.type === 'file')
+        return 'Choose file';
+      return '';
+    }
+    if (tag === 'IMG' || tag === 'AREA')
+      return clean(el.getAttribute('alt') || el.getAttribute('title'));
+    if (tag === 'SVG' || tag === 'svg') {
+      const title = el.querySelector(':scope > title');
+      return clean(title?.textContent);
+    }
+    if (tag === 'IFRAME' || tag === 'FRAME')
+      return clean(el.getAttribute('title') || el.getAttribute('name'));
+    if (tag === 'FIELDSET') {
+      const legend = el.querySelector(':scope > legend');
+      if (legend)
+        return textOf(legend);
+    }
+    if (tag === 'TABLE') {
+      const caption = (el as HTMLTableElement).caption;
+      if (caption)
+        return textOf(caption);
+    }
+    if (tag === 'FIGURE') {
+      const caption = el.querySelector(':scope > figcaption');
+      if (caption)
+        return textOf(caption);
+    }
+    if (tag === 'DIALOG' || role === 'dialog' || role === 'alertdialog') {
+      const heading = el.querySelector('h1,h2,h3,[role=heading]');
+      if (heading)
+        return textOf(heading);
+    }
+    if (NAME_FROM_CONTENT.has(role)) {
+      const t = textOf(el);
+      if (t)
+        return t;
+    }
+    return clean(el.getAttribute('title'));
+  }
+
+  function hintOf(el: Element): string {
+    const hints: string[] = [];
+    const testId = el.getAttribute('data-testid') || el.getAttribute('data-test') || el.getAttribute('data-qa') || el.getAttribute('data-cy');
+    if (testId)
+      hints.push(`testid:${testId}`);
+    const icon = iconName(el);
+    if (icon)
+      hints.push(`icon:${icon}`);
+    const name = el.getAttribute('name');
+    if (name)
+      hints.push(`name:${name}`);
+    if (el.id && !/\d{3,}|^[:_]|[a-f0-9]{8}/i.test(el.id))
+      hints.push(`id:${el.id}`);
+    const described = byIds(el, 'aria-describedby');
+    if (described)
+      hints.push(`desc:${clean(described, 40)}`);
+    const img = el.querySelector('img[src]') as HTMLImageElement | null;
+    if (!icon && img?.src)
+      hints.push(`img:${img.src.split('/').pop()!.split('?')[0].slice(0, 40)}`);
+    const context = contextOf(el);
+    if (context)
+      hints.push(`in:${context}`);
+    return hints.slice(0, 3).join('; ');
+  }
+
+  function iconName(el: Element): string {
+    const candidates = [el, ...Array.from(el.querySelectorAll('svg,i,span,use,img')).slice(0, 4)];
+    for (const c of candidates) {
+      const use = c.tagName.toLowerCase() === 'use' ? c : c.querySelector?.('use');
+      const href = use?.getAttribute('href') || use?.getAttribute('xlink:href');
+      if (href?.includes('#'))
+        return clean(href.split('#').pop()!.replace(/^icon[-_]?/i, ''), 30);
+      const cls = typeof c.className === 'string' ? c.className : c.getAttribute('class') ?? '';
+      const m = /(?:^|\s)(?:fa[srlbd]?-|icon-|bi-|lucide-|ti-|mdi-|glyphicon-|ri-|octicon-|tabler-icon-)([\w-]+)/.exec(cls) || /(?:^|\s)([\w-]+?)[-_]icon(?:\s|$)/.exec(cls);
+      if (m && !/^(solid|regular|light|brands|fw|lg|xs|sm|\dx)$/.test(m[1]))
+        return clean(m[1], 30);
+      const lig = c.classList?.contains('material-icons') || c.classList?.contains('material-symbols-outlined') ? c.textContent : '';
+      if (lig)
+        return clean(lig, 30);
+    }
+    return '';
+  }
+
+  function contextOf(el: Element): string {
+    let node: Element | null = el.parentElement;
+    for (let i = 0; node && i < 6; i++, node = node.parentElement) {
+      const label = node.getAttribute('aria-label');
+      if (label)
+        return clean(label, 40);
+      const heading = node.querySelector(':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > header h2, :scope > header h3');
+      if (heading)
+        return clean(heading.textContent, 40);
+    }
+    return '';
+  }
+
+  function isInteractive(el: Element, role: string): boolean {
+    if (INTERACTIVE_ROLES.has(role)) {
+      if (role === 'option')
+        return el.tagName !== 'OPTION';
+      return true;
+    }
+    if ((el as HTMLElement).isContentEditable && !(el.parentElement as HTMLElement | null)?.isContentEditable)
+      return true;
+    const tabindex = el.getAttribute('tabindex');
+    if (tabindex !== null && Number(tabindex) >= 0 && !STRUCTURAL_ROLES.has(role))
+      return true;
+    if (el.hasAttribute('onclick'))
+      return true;
+    return false;
+  }
+
+  /** Elements without a role that look clickable (cursor: pointer), outermost only. */
+  function looksClickable(el: Element): boolean {
+    if (!/^(DIV|SPAN|LI|IMG|SVG|svg|I|P|LABEL|TD|SECTION|ARTICLE|FIGURE)$/.test(el.tagName))
+      return false;
+    if (getComputedStyle(el).cursor !== 'pointer')
+      return false;
+    const parent = el.parentElement;
+    if (parent && getComputedStyle(parent).cursor === 'pointer')
+      return false;
+    // A pointer element that only wraps one real control is that control.
+    if (el.querySelector('a[href],button,input,select,textarea,[role=button],[role=link]'))
+      return false;
+    return !!(textOf(el, 50) || el.querySelector('svg,img') || el.getAttribute('title'));
+  }
+
+  function propsOf(el: Element, role: string, opts: { focused?: Element | null } = {}): string {
+    const p: string[] = [];
+    const tag = el.tagName;
+    const html = el as HTMLElement;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') {
+      const input = el as HTMLInputElement;
+      const type = (input.type || 'text').toLowerCase();
+      if (!['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'file', 'range'].includes(type)) {
+        if (isSensitiveField(el))
+          p.push(`value="${input.value ? '•'.repeat(Math.min(input.value.length, 12)) : ''}"`);
+        else if (input.value)
+          p.push(`value="${clean(input.value, 80)}"`);
+        if (input.placeholder && clean(input.placeholder) !== nameOf(el, role))
+          p.push(`placeholder="${clean(input.placeholder, 60)}"`);
+      }
+      if (type === 'file' && input.files?.length)
+        p.push(`files="${Array.from(input.files).map(f => f.name).join(', ')}"`);
+      if (type === 'range')
+        p.push(`value=${input.value}`, `min=${input.min || 0}`, `max=${input.max || 100}`);
+      if (!['text', 'checkbox', 'radio', 'submit', 'button', 'search', 'number', 'range'].includes(type) && tag === 'INPUT')
+        p.push(`type=${type}`);
+      if (tag === 'TEXTAREA')
+        p.push('multiline');
+      if (input.readOnly)
+        p.push('readonly');
+      if (input.required)
+        p.push('required');
+    }
+    if (tag === 'SELECT') {
+      const select = el as HTMLSelectElement;
+      const selected = Array.from(select.selectedOptions).map(o => clean(o.label || o.text, 60));
+      p.push(`value="${selected.join(', ')}"`);
+      p.push(`options=${select.options.length}`);
+      if (select.multiple)
+        p.push('multiple');
+    }
+    if (role === 'checkbox' || role === 'radio' || role === 'switch' || role === 'menuitemcheckbox' || role === 'menuitemradio') {
+      const aria = el.getAttribute('aria-checked');
+      const checked = tag === 'INPUT' ? (el as HTMLInputElement).checked : aria === 'true';
+      if (aria === 'mixed' || (tag === 'INPUT' && (el as HTMLInputElement).indeterminate))
+        p.push('mixed');
+      else
+        p.push(checked ? 'checked' : 'unchecked');
+    }
+    if (role === 'heading') {
+      const level = el.getAttribute('aria-level') ?? (/^H(\d)$/.exec(tag)?.[1]);
+      if (level)
+        p.push(`level=${level}`);
+    }
+    if (role === 'link') {
+      const href = el.getAttribute('href');
+      if (href && !href.startsWith('javascript:'))
+        p.push(`href="${shortHref((el as HTMLAnchorElement).href || href)}"`);
+    }
+    if (role === 'option' || role === 'tab' || role === 'treeitem' || role === 'gridcell') {
+      if (el.getAttribute('aria-selected') === 'true' || (tag === 'OPTION' && (el as HTMLOptionElement).selected))
+        p.push('selected');
+    }
+    const expanded = el.getAttribute('aria-expanded');
+    if (expanded)
+      p.push(`expanded=${expanded}`);
+    else if (tag === 'DETAILS')
+      p.push(`expanded=${(el as HTMLDetailsElement).open}`);
+    else if (tag === 'SUMMARY' && el.parentElement?.tagName === 'DETAILS')
+      p.push(`expanded=${(el.parentElement as HTMLDetailsElement).open}`);
+    const pressed = el.getAttribute('aria-pressed');
+    if (pressed)
+      p.push(`pressed=${pressed}`);
+    const popup = el.getAttribute('aria-haspopup');
+    if (popup && popup !== 'false')
+      p.push(`haspopup=${popup}`);
+    if ((html as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true')
+      p.push('disabled');
+    if (el.getAttribute('aria-invalid') === 'true')
+      p.push('invalid');
+    if (role === 'dialog' && (el.getAttribute('aria-modal') === 'true' || (tag === 'DIALOG' && el.matches(':modal'))))
+      p.push('modal');
+    if (role === 'slider' && tag !== 'INPUT' && el.getAttribute('aria-valuenow'))
+      p.push(`value=${el.getAttribute('aria-valuenow')}`);
+    if (opts.focused === el)
+      p.push('focused');
+    return p.length ? ' ' + p.join(' ') : '';
+  }
+
+  function shortHref(href: string): string {
+    try {
+      const u = new URL(href, location.href);
+      const s = u.origin === location.origin ? u.pathname + u.search + u.hash : u.href;
+      return s.length > 90 ? s.slice(0, 89) + '…' : s;
+    } catch {
+      return clean(href, 90);
+    }
+  }
+
+  function line(el: Element, role: string, name: string, focused: Element | null, withHint: boolean): string {
+    let s = role;
+    if (name)
+      s += ` "${name.replace(/"/g, '\\"')}"`;
+    s += ` [${refFor(el)}]`;
+    s += propsOf(el, role, { focused });
+    if (withHint && !name) {
+      const hint = hintOf(el);
+      if (hint)
+        s += ` hint="${hint}"`;
+    }
+    return s;
+  }
+
+  function deepActiveElement(): Element | null {
+    let a: Element | null = document.activeElement;
+    while (a && shadowRootOf(a)?.activeElement)
+      a = shadowRootOf(a)!.activeElement;
+    return a;
+  }
+
+  // ── snapshot ──
+
+  function snapshot(opts: Opts): { items: Item[]; truncated?: boolean; header: string } {
+    const filter = opts.filter === 'interactive' ? 'interactive' : 'all';
+    const maxDepth = Number.isFinite(opts.depth) ? Number(opts.depth) : 15;
+    const baseDepth = Number(opts.baseDepth ?? 0);
+    const items: Item[] = [];
+    const focused = deepActiveElement();
+    const started = performance.now();
+    let visited = 0;
+    let truncated = false;
+    const budgetMs = Number(opts.budgetMs ?? 4000);
+    const maxNodes = Number(opts.maxNodes ?? 30000);
+
+    let root: Element = document.body ?? document.documentElement;
+    if (opts.refId)
+      root = elFor(String(opts.refId));
+
+    const textRun: string[] = [];
+    let runDepth = 0;
+    const flush = () => {
+      if (!textRun.length)
+        return;
+      const t = clean(textRun.join(' '), 300);
+      textRun.length = 0;
+      if (t && filter === 'all')
+        items.push({ depth: runDepth, line: `text "${t.replace(/"/g, '\\"')}"` });
+    };
+
+    const isPlainInline = (el: Element) =>
+      INLINE_TAGS.has(el.tagName) && !el.hasAttribute('role') && !el.hasAttribute('tabindex') && !el.hasAttribute('onclick') && !shadowRootOf(el) && !el.querySelector(INTERACTIVE_SELECTOR);
+
+    const walk = (node: Node, depth: number, noText: boolean) => {
+      for (const child of childrenOf(node)) {
+        if (truncated)
+          return;
+        if (child.nodeType === Node.TEXT_NODE) {
+          if (!noText && filter === 'all' && showsText(node instanceof Element ? node : null)) {
+            const t = child.textContent ?? '';
+            if (t.trim()) {
+              if (!textRun.length)
+                runDepth = depth;
+              textRun.push(t);
+            }
+          }
+          continue;
+        }
+        if (!(child instanceof Element))
+          continue;
+        if (++visited > maxNodes || (visited % 200 === 0 && performance.now() - started > budgetMs)) {
+          truncated = true;
+          return;
+        }
+        if (SKIP_TAGS.has(child.tagName) || child.getAttribute('aria-hidden') === 'true')
+          continue;
+        if (leaveOut(child))
+          continue;
+        if (filter === 'all' && !noText && isPlainInline(child)) {
+          const t = visibleInner(child);
+          if (child.tagName === 'BR') {
+            flush();
+          } else if (t.trim()) {
+            if (!textRun.length)
+              runDepth = depth;
+            textRun.push(t);
+          }
+          continue;
+        }
+        let role = roleOf(child);
+        let interactive = isInteractive(child, role);
+        if (!role && !interactive && looksClickable(child)) {
+          role = 'clickable';
+          interactive = true;
+        }
+        if (!role && interactive)
+          role = 'generic';
+        const emit = filter === 'interactive' ? interactive || role === 'iframe' : !!role;
+        if (emit) {
+          flush();
+          const name = nameOf(child, role);
+          if (filter === 'interactive' && role === 'iframe') {
+            items.push({ depth: 0, frame: tokenFor(child) });
+            continue;
+          }
+          items.push({ depth: filter === 'interactive' ? 0 : depth, line: line(child, role, name, focused, interactive) });
+          if (role === 'iframe') {
+            items.push({ depth: depth + 1, frame: tokenFor(child) });
+            continue;
+          }
+          if (child.tagName === 'SELECT') {
+            if (filter === 'all')
+              listOptions(child as HTMLSelectElement, depth + 1, items);
+            continue;
+          }
+          const leaf = LEAF_ROLES.has(role) && !child.querySelector(INTERACTIVE_SELECTOR.replace(',img,svg', '').replace(',label', ''));
+          if (leaf || depth + 1 >= maxDepth + baseDepth)
+            continue;
+          walk(child, filter === 'interactive' ? 0 : depth + 1, noText || NAME_FROM_CONTENT.has(role));
+        } else {
+          const block = !INLINE_TAGS.has(child.tagName);
+          if (block)
+            flush();
+          walk(child, depth, noText);
+          if (block)
+            flush();
+        }
+      }
+    };
+
+    if (opts.refId) {
+      const role = roleOf(root) || (isInteractive(root, '') ? 'generic' : 'element');
+      items.push({ depth: baseDepth, line: line(root, role, nameOf(root, role), focused, true) });
+      if (root.tagName === 'IFRAME' || root.tagName === 'FRAME')
+        items.push({ depth: baseDepth + 1, frame: tokenFor(root) });
+      else
+        walk(root, baseDepth + 1, false);
+    } else {
+      walk(root, baseDepth, false);
+    }
+    flush();
+
+    const se = document.scrollingElement ?? document.documentElement;
+    const header = `Viewport ${innerWidth}x${innerHeight}, scrolled to ${Math.round(scrollX)},${Math.round(scrollY)} of ${se.scrollWidth}x${se.scrollHeight}.`;
+    const modal = topModal();
+    return { items, truncated, header: modal ? `${header}\nA modal dialog is open: ${modal}. Elements outside it may not respond.` : header };
+  }
+
+  function listOptions(select: HTMLSelectElement, depth: number, items: Item[]): void {
+    const options = Array.from(select.options);
+    for (const option of options.slice(0, 25))
+      items.push({ depth, line: `option "${clean(option.label || option.text, 80)}" [${refFor(option)}]${option.selected ? ' selected' : ''}${option.disabled ? ' disabled' : ''}${option.value !== option.text ? ` value="${clean(option.value, 40)}"` : ''}` });
+    if (options.length > 25)
+      items.push({ depth, line: `… ${options.length - 25} more options (use form_input with the option text)` });
+  }
+
+
+  function topModal(): string {
+    const candidates = Array.from(document.querySelectorAll('dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"]'));
+    for (const el of candidates.reverse()) {
+      if (isHidden(el))
+        continue;
+      const modal = (el.tagName === 'DIALOG' && el.matches(':modal')) || el.getAttribute('aria-modal') === 'true';
+      if (!modal)
+        continue;
+      const role = roleOf(el) || 'dialog';
+      const name = nameOf(el, role);
+      return `${role}${name ? ` "${name}"` : ''} [${refFor(el)}]`;
+    }
+    return '';
+  }
+
+  // ── find ──
+
+  const STOP = new Set(['the', 'a', 'an', 'on', 'in', 'of', 'for', 'to', 'with', 'that', 'which', 'is', 'page', 'element', 'elements', 'this', 'at', 'and', 'or', 'its', 'my', 'me', 'please', 'find', 'where', 'can', 'i', 'contains', 'containing', 'called', 'named', 'labeled', 'labelled', 'text', 'says', 'saying', 'shows', 'showing', 'any', 'all', 'some', 'there', 'one']);
+  const ROLE_WORDS: Record<string, string[]> = {
+    button: ['button', 'clickable'], btn: ['button'], link: ['link'], links: ['link'], hyperlink: ['link'], anchor: ['link'],
+    input: ['textbox', 'searchbox', 'combobox', 'spinbutton'], field: ['textbox', 'searchbox', 'combobox', 'spinbutton'], textbox: ['textbox', 'searchbox'], textfield: ['textbox'], box: ['textbox', 'searchbox', 'combobox', 'checkbox'],
+    bar: ['searchbox', 'textbox', 'navigation', 'toolbar'], search: ['searchbox'], searchbox: ['searchbox'], textarea: ['textbox'],
+    checkbox: ['checkbox'], check: ['checkbox'], tick: ['checkbox'], radio: ['radio'], toggle: ['switch', 'checkbox', 'button'], switch: ['switch', 'checkbox'],
+    dropdown: ['combobox', 'listbox', 'button'], select: ['combobox', 'listbox'], picker: ['combobox', 'listbox', 'button'], combobox: ['combobox'], menu: ['menu', 'menuitem', 'combobox', 'button'], option: ['option', 'menuitem'],
+    image: ['img'], img: ['img'], picture: ['img'], photo: ['img'], icon: ['img', 'button'], logo: ['img', 'link'],
+    heading: ['heading'], title: ['heading'], header: ['heading', 'banner'], headline: ['heading'],
+    tab: ['tab'], slider: ['slider'], dialog: ['dialog', 'alertdialog'], modal: ['dialog', 'alertdialog'], popup: ['dialog', 'menu'],
+    form: ['form'], nav: ['navigation'], navigation: ['navigation'], table: ['table'], row: ['row'], list: ['list'], item: ['listitem', 'menuitem', 'option'],
+    product: [], card: [], text: [], paragraph: [], label: [],
+  };
+
+  function tokens(s: string): string[] {
+    return s.toLowerCase().replace(/[^\p{L}\p{N}\s'-]/gu, ' ').split(/\s+/).filter(Boolean);
+  }
+
+  function find(query: string, opts: Opts): { matches: Array<{ ref: string; line: string; score: number }>; total: number } {
+    const q = query.trim();
+    const quoted = Array.from(q.matchAll(/["“']([^"”']+)["”']/g)).map(m => m[1].toLowerCase());
+    const words = tokens(q);
+    const roleHints = new Set<string>();
+    const content: string[] = [];
+    for (const w of words) {
+      const singular = w.endsWith('s') && ROLE_WORDS[w.slice(0, -1)] ? w.slice(0, -1) : w;
+      if (ROLE_WORDS[singular]) {
+        ROLE_WORDS[singular].forEach(r => roleHints.add(r));
+        if (singular === 'search' || singular === 'menu' || singular === 'logo' || singular === 'title' || singular === 'header' || singular === 'icon' || singular === 'product' || singular === 'card')
+          content.push(singular);
+        continue;
+      }
+      if (!STOP.has(w))
+        content.push(w);
+    }
+    const phrase = content.join(' ');
+    const focused = deepActiveElement();
+    const scored: Array<{ el: Element; role: string; name: string; score: number }> = [];
+
+    const consider = (el: Element) => {
+      let role = roleOf(el);
+      let interactive = isInteractive(el, role);
+      if (!role && !interactive && looksClickable(el)) {
+        role = 'clickable';
+        interactive = true;
+      }
+      const directText = showsText(el) && Array.from(el.childNodes).some(n => n.nodeType === Node.TEXT_NODE && n.textContent!.trim().length > 1);
+      if (!interactive && !role && !directText)
+        return;
+      if (!interactive && !role)
+        role = 'text';
+      if (!interactive && !role)
+        return;
+      const name = role === 'text' ? textOf(el, 160) : nameOf(el, role);
+      const fields: Array<[string, number]> = [
+        [name.toLowerCase(), 3],
+        [(el.getAttribute('placeholder') ?? '').toLowerCase(), 3],
+        [(el.getAttribute('title') ?? '').toLowerCase(), 2],
+        [(el.getAttribute('aria-label') ?? '').toLowerCase(), 2],
+        [(el.getAttribute('aria-description') ?? '').toLowerCase(), 1],
+        [[el.id, el.getAttribute('name'), el.getAttribute('data-testid'), typeof el.className === 'string' ? el.className : '', el.getAttribute('type'), el.getAttribute('href')?.slice(0, 80), iconName(el)].join(' ').toLowerCase().replace(/[-_/.#]/g, ' '), 1],
+      ];
+      if (role !== 'text' && !NAME_FROM_CONTENT.has(role) && interactive)
+        fields.push([textOf(el, 120).toLowerCase(), 1]);
+      let score = 0;
+      let matched = 0;
+      for (const word of content) {
+        let best = 0;
+        for (const [value, weight] of fields) {
+          if (!value)
+            continue;
+          if (new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(word)}([^\\p{L}\\p{N}]|$)`, 'u').test(value))
+            best = Math.max(best, weight);
+          else if (word.length > 3 && value.includes(word))
+            best = Math.max(best, weight * 0.6);
+        }
+        if (best > 0)
+          matched++;
+        score += best;
+      }
+      if (content.length && matched === 0 && !(roleHints.size && roleHints.has(role) && content.every(w => ['search', 'menu', 'logo', 'title', 'header', 'icon', 'product', 'card'].includes(w))))
+        return;
+      if (content.length && matched === content.length)
+        score += 3;
+      if (phrase && name.toLowerCase().includes(phrase))
+        score += 4;
+      for (const qt of quoted) {
+        if (name.toLowerCase().includes(qt) || textOf(el, 300).toLowerCase().includes(qt))
+          score += 5;
+        else
+          score -= 4;
+      }
+      if (roleHints.size) {
+        if (roleHints.has(role))
+          score += 4;
+        else if (role === 'text' || role === 'generic')
+          score -= 2;
+      }
+      if (role === 'searchbox' && content.includes('search'))
+        score += 3;
+      if (interactive)
+        score += 0.5;
+      if (inViewport(el))
+        score += 0.5;
+      if (role === 'text')
+        score -= Math.min(2, name.length / 200);
+      if (score <= 0)
+        return;
+      scored.push({ el, role, name, score });
+    };
+
+    const walk = (node: Node) => {
+      for (const child of childrenOf(node)) {
+        if (!(child instanceof Element))
+          continue;
+        if (SKIP_TAGS.has(child.tagName) || child.getAttribute('aria-hidden') === 'true' || leaveOut(child))
+          continue;
+        consider(child);
+        walk(child);
+      }
+    };
+    walk(document.body ?? document.documentElement);
+
+    // Prefer the element itself over a wrapper that matched through its text.
+    scored.sort((a, b) => b.score - a.score);
+    const kept: typeof scored = [];
+    for (const s of scored) {
+      if (kept.some(k => k.score >= s.score && k.el.contains(s.el) && k.role !== 'text' && s.role === 'text'))
+        continue;
+      if (s.role === 'text' && kept.some(k => s.el.contains(k.el) && k.score >= s.score - 1))
+        continue;
+      kept.push(s);
+    }
+    const limit = Number(opts.limit ?? 20);
+    return {
+      total: kept.length,
+      matches: kept.slice(0, limit).map(s => {
+        const context = contextOf(s.el);
+        const base = s.role === 'text' ? `text "${s.name}" [${refFor(s.el)}]` : line(s.el, s.role, s.name, focused, true);
+        return { ref: refFor(s.el), score: Math.round(s.score * 10) / 10, line: context && !base.includes(`in:${context}`) ? `${base} — in "${context}"` : base };
+      }),
+    };
+  }
+
+  function escapeRe(s: string): string {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  // ── page text ──
+
+  function pageText(opts: Opts): { text: string; source: string } {
+    const max = Number(opts.maxChars ?? 50000);
+    let root: Element | null = null;
+    let source = 'body';
+    const articles = Array.from(document.querySelectorAll('article')).filter(a => !isHidden(a) && (a as HTMLElement).innerText.length > 400);
+    if (articles.length === 1) {
+      root = articles[0];
+      source = 'article';
+    }
+    if (!root) {
+      const main = document.querySelector('main, [role="main"]');
+      if (main && !isHidden(main) && (main as HTMLElement).innerText.trim().length > 200) {
+        root = main;
+        source = 'main';
+      }
+    }
+    if (!root)
+      root = document.body ?? document.documentElement;
+    const skipChrome = source === 'body';
+    const out: string[] = [];
+    let current = '';
+    let length = 0;
+    const push = () => {
+      const t = current.replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').trim();
+      if (t) {
+        out.push(t);
+        length += t.length + 2;
+      }
+      current = '';
+    };
+    const walk = (node: Node, listPrefix: string) => {
+      if (length > max)
+        return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (showsText(node.parentElement))
+          current += node.textContent;
+        return;
+      }
+      if (!(node instanceof Element))
+        return;
+      const tag = node.tagName;
+      if (SKIP_TAGS.has(tag) || node.hasAttribute(INDICATOR_ATTR) || node.getAttribute('aria-hidden') === 'true')
+        return;
+      if (leaveOut(node))
+        return;
+      if (skipChrome && (tag === 'NAV' || tag === 'ASIDE' || (tag === 'FOOTER' && !node.closest('article')) || node.getAttribute('role') === 'navigation'))
+        return;
+      if (/^H[1-6]$/.test(tag)) {
+        push();
+        current = '#'.repeat(Number(tag[1])) + ' ' + textOf(node, 300);
+        push();
+        return;
+      }
+      if (tag === 'BR') {
+        current += '\n';
+        return;
+      }
+      if (tag === 'IMG') {
+        const alt = node.getAttribute('alt');
+        if (alt && alt.length > 3)
+          current += ` [image: ${clean(alt, 80)}] `;
+        return;
+      }
+      if (tag === 'PRE') {
+        push();
+        current = '```\n' + visibleInner(node) + '\n```';
+        push();
+        return;
+      }
+      if (tag === 'TR') {
+        push();
+        const cells = Array.from((node as HTMLTableRowElement).cells).filter(c => !leaveOut(c)).map(c => clean(visibleInner(c), 200));
+        current = '| ' + cells.join(' | ') + ' |';
+        push();
+        return;
+      }
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
+        return;
+      const display = getComputedStyle(node).display;
+      const block = display !== 'inline' && display !== 'inline-block' && display !== 'contents' && !INLINE_TAGS.has(tag) && tag !== 'A';
+      if (block)
+        push();
+      if (tag === 'LI') {
+        const parent = node.parentElement;
+        const index = parent?.tagName === 'OL' ? Array.from(parent.children).indexOf(node) + 1 : 0;
+        current = `${listPrefix}${index ? index + '.' : '-'} `;
+      }
+      if (tag === 'BLOCKQUOTE')
+        current = '> ';
+      const nextPrefix = tag === 'UL' || tag === 'OL' ? listPrefix + '  ' : listPrefix;
+      for (const child of childrenOf(node))
+        walk(child, tag === 'LI' ? nextPrefix : nextPrefix);
+      if (block)
+        push();
+    };
+    walk(root, '');
+    push();
+    let text = out.join('\n\n');
+    if (text.length > max)
+      text = text.slice(0, max);
+    return { text, source };
+  }
+
+  // ── geometry ──
+
+  function deepElementFromPoint(x: number, y: number): Element | null {
+    let el = document.elementFromPoint(x, y);
+    for (let i = 0; el && i < 10; i++) {
+      const root = shadowRootOf(el);
+      const inner = root?.elementFromPoint(x, y);
+      if (!inner || inner === el)
+        break;
+      el = inner;
+    }
+    return el;
+  }
+
+  function describe(el: Element | null): string {
+    if (!el)
+      return 'nothing';
+    const role = roleOf(el) || el.tagName.toLowerCase();
+    const name = nameOf(el, roleOf(el)) || textOf(el, 40);
+    return `${role}${name ? ` "${clean(name, 60)}"` : ''}`;
+  }
+
+  function resolve(ref: string, opts: Opts): { x: number; y: number; desc: string; covered?: string; inViewport: boolean } {
+    let el = elFor(ref);
+    let target: Element = el;
+    let rect = visibleRect(el);
+    // A visually hidden checkbox or radio is usually toggled through its label.
+    if (!rect && (el as HTMLInputElement).labels?.length) {
+      target = (el as HTMLInputElement).labels![0];
+      rect = visibleRect(target);
+    }
+    if (!rect)
+      throw new AgentError(`${ref} (${describe(el)}) is not visible on the page, so it cannot be clicked. It may be in a closed menu or collapsed section; open that first, or use form_input for form fields.`, 'not_visible');
+    if (opts.scroll) {
+      const fully = rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth;
+      if (!fully) {
+        target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
+        rect = visibleRect(target) ?? rect;
+      }
+    }
+    const left = Math.max(rect.left, 0);
+    const top = Math.max(rect.top, 0);
+    const right = Math.min(rect.right, innerWidth);
+    const bottom = Math.min(rect.bottom, innerHeight);
+    const inView = right > left && bottom > top;
+    const x = inView ? (left + right) / 2 : rect.left + rect.width / 2;
+    const y = inView ? (top + bottom) / 2 : rect.top + rect.height / 2;
+    let covered: string | undefined;
+    if (inView) {
+      const hit = deepElementFromPoint(x, y);
+      const ok = hit && (hit === target || target.contains(hit) || hit.contains(target) && hit.tagName === 'LABEL' || isLabelFor(hit, el) || composedContains(target, hit));
+      if (!ok && hit && !(hit.tagName === 'IFRAME' && target.tagName === 'IFRAME'))
+        covered = describe(hit);
+    }
+    return { x, y, desc: describe(el), covered, inViewport: inView };
+  }
+
+  function composedContains(parent: Element, child: Element): boolean {
+    let node: Node | null = child;
+    while (node) {
+      if (node === parent)
+        return true;
+      node = (node as Element).assignedSlot ?? node.parentNode ?? ((node as ShadowRoot).host ?? null);
+    }
+    return false;
+  }
+
+  function isLabelFor(hit: Element, el: Element): boolean {
+    const label = hit.closest('label');
+    return !!label && ((label as HTMLLabelElement).control === el || label.contains(el));
+  }
+
+  function visibleRect(el: Element): DOMRect | null {
+    if (isHidden(el))
+      return null;
+    const rects = Array.from(el.getClientRects()).filter(r => r.width > 0 && r.height > 0);
+    if (rects.length)
+      return rects[0];
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 ? r : null;
+  }
+
+  /** Where a frame's viewport starts, and how much a CSS transform scales it. */
+  function frameBox(el: Element): { x: number; y: number; sx: number; sy: number } {
+    const r = el.getBoundingClientRect();
+    const s = getComputedStyle(el);
+    // offsetWidth is a whole number, so less than a pixel of difference is no scaling.
+    const scale = (shown: number, laidOut: number) => laidOut && Math.abs(shown - laidOut) > 1 ? shown / laidOut : 1;
+    const sx = scale(r.width, (el as HTMLElement).offsetWidth);
+    const sy = scale(r.height, (el as HTMLElement).offsetHeight);
+    return {
+      x: r.left + (el.clientLeft + parseFloat(s.paddingLeft || '0')) * sx,
+      y: r.top + (el.clientTop + parseFloat(s.paddingTop || '0')) * sy,
+      sx, sy,
+    };
+  }
+
+  function frameRects(): Array<{ token: string; x: number; y: number; sx: number; sy: number }> {
+    const out: Array<{ token: string; x: number; y: number; sx: number; sy: number }> = [];
+    const visit = (root: Document | ShadowRoot) => {
+      for (const el of Array.from(root.querySelectorAll('iframe,frame')))
+        out.push({ token: tokenFor(el), ...frameBox(el) });
+      for (const el of Array.from(root.querySelectorAll('*'))) {
+        const sr = shadowRootOf(el);
+        if (sr)
+          visit(sr);
+      }
+    };
+    visit(document);
+    return out;
+  }
+
+  // ── forms ──
+
+  function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string): void {
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter)
+      setter.call(el, value);
+    else
+      el.value = value;
+  }
+
+  function fire(el: Element, ...types: string[]): void {
+    for (const type of types) {
+      const event = type === 'input' ? new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertReplacementText' }) : new Event(type, { bubbles: true, composed: true });
+      el.dispatchEvent(event);
+    }
+  }
+
+  function truthy(value: unknown): boolean {
+    if (typeof value === 'boolean')
+      return value;
+    const s = String(value).trim().toLowerCase();
+    return !['false', '0', 'no', 'off', 'unchecked', ''].includes(s);
+  }
+
+  /** The option each wanted value stands for: by value, then by text. More than one match is none. */
+  function pickOptions(select: HTMLSelectElement, value: unknown): Array<HTMLOptionElement | undefined> {
+    const options = Array.from(select.options);
+    const pick = (w: string) => {
+      const wanted = w.trim().toLowerCase();
+      const tries: Array<(o: HTMLOptionElement) => boolean> = [
+        o => o.value === w,
+        o => o.text.trim() === w.trim() || o.label.trim() === w.trim(),
+        o => o.text.trim().toLowerCase() === wanted,
+        o => o.text.toLowerCase().includes(wanted),
+      ];
+      for (const matches of tries) {
+        const found = options.filter(matches);
+        if (found.length)
+          return found.length === 1 ? found[0] : undefined;
+      }
+      return undefined;
+    };
+    return (Array.isArray(value) ? value.map(String) : [String(value)]).map(pick);
+  }
+
+  function formInput(ref: string, value: unknown): string {
+    const el = elFor(ref);
+    const role = roleOf(el);
+    const label = describe(el);
+    const html = el as HTMLElement;
+    if (isSensitiveField(el))
+      throw new AgentError('sensitive_field', 'sensitive_field');
+    if ((el as HTMLInputElement).disabled)
+      throw new AgentError(`${label} [${ref}] is disabled.`, 'disabled');
+    if (el.tagName === 'SELECT') {
+      const select = el as HTMLSelectElement;
+      const wanted = Array.isArray(value) ? value.map(String) : [String(value)];
+      const options = Array.from(select.options);
+      const chosen = pickOptions(select, wanted);
+      if (chosen.some(o => !o)) {
+        const list = options.slice(0, 30).map(o => `"${clean(o.text, 40)}"${o.value !== o.text ? ` (value ${o.value})` : ''}`).join(', ');
+        throw new AgentError(`No single option matches ${JSON.stringify(value)} in ${label}. Options: ${list}${options.length > 30 ? ', …' : ''}`, 'no_option');
+      }
+      select.focus();
+      if (select.multiple) {
+        for (const o of options)
+          o.selected = chosen.includes(o);
+      } else {
+        setNativeValue(select, chosen[0]!.value);
+        chosen[0]!.selected = true;
+      }
+      fire(select, 'input', 'change');
+      return `Selected "${chosen.map(o => clean(o!.text, 60)).join(', ')}" in ${label}.`;
+    }
+    if (el.tagName === 'INPUT') {
+      const input = el as HTMLInputElement;
+      const type = (input.type || 'text').toLowerCase();
+      if (type === 'checkbox' || type === 'radio') {
+        const want = truthy(value);
+        if (type === 'radio' && !want)
+          throw new AgentError(`A radio button cannot be unchecked directly; choose another option in its group.`, 'bad_value');
+        if (input.checked !== want)
+          input.click();
+        if (input.checked !== want) {
+          input.checked = want;
+          fire(input, 'input', 'change');
+        }
+        return `${want ? 'Checked' : 'Unchecked'} ${label}.`;
+      }
+      if (type === 'file')
+        throw new AgentError(`${label} is a file input. Use upload_files with paths, or upload_image with a screenshot id.`, 'bad_target');
+      if (['button', 'submit', 'reset', 'image'].includes(type))
+        throw new AgentError(`${label} is a button, not a field. Click it with pointer left_click.`, 'bad_target');
+      if (input.readOnly)
+        throw new AgentError(`${label} is read-only.`, 'readonly');
+      input.focus();
+      setNativeValue(input, String(value));
+      fire(input, 'input', 'change');
+      const now = input.value;
+      if (String(value) !== '' && now === '' && ['number', 'date', 'time', 'datetime-local', 'month', 'week', 'email', 'color', 'range'].includes(type))
+        throw new AgentError(`${label} did not accept ${JSON.stringify(value)} (a ${type} input). Use the format it expects, e.g. 2026-12-31 for dates.`, 'bad_value');
+      return `Set ${label} to ${JSON.stringify(now)}.`;
+    }
+    if (el.tagName === 'TEXTAREA') {
+      const area = el as HTMLTextAreaElement;
+      if (area.readOnly)
+        throw new AgentError(`${label} is read-only.`, 'readonly');
+      area.focus();
+      setNativeValue(area, String(value));
+      fire(area, 'input', 'change');
+      return `Set ${label} to ${JSON.stringify(clean(area.value, 120))}.`;
+    }
+    if (html.isContentEditable) {
+      html.focus();
+      const selection = getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(html);
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      const ok = document.execCommand('insertText', false, String(value));
+      if (!ok)
+        html.textContent = String(value);
+      fire(html, 'input', 'change');
+      return `Set ${label} to ${JSON.stringify(clean(html.innerText, 120))}.`;
+    }
+    if (role === 'checkbox' || role === 'switch' || role === 'radio' || role === 'menuitemcheckbox') {
+      const want = truthy(value);
+      const now = el.getAttribute('aria-checked') === 'true';
+      if (now !== want)
+        html.click();
+      return `${want ? 'Checked' : 'Unchecked'} ${label}${(el.getAttribute('aria-checked') === 'true') !== want ? ' (the page did not update aria-checked; check with a screenshot)' : ''}.`;
+    }
+    if (role === 'slider' || role === 'spinbutton')
+      throw new AgentError(`${label} is a custom ${role}. Click it and use arrow keys (pointer key) instead.`, 'bad_target');
+    const inner = el.querySelector('input:not([type=hidden]),textarea,select,[contenteditable=""],[contenteditable="true"]');
+    if (inner)
+      return formInput(refFor(inner), value);
+    throw new AgentError(`${label} [${ref}] is not a form field. Use pointer to click it and type, or find the field's own ref with outline_page filter "interactive".`, 'bad_target');
+  }
+
+  // ── files ──
+
+  function makeFiles(files: Array<{ name: string; mimeType: string; data: string; lastModified?: number }>): DataTransfer {
+    const dt = new DataTransfer();
+    for (const f of files) {
+      const binary = atob(f.data);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++)
+        bytes[i] = binary.charCodeAt(i);
+      dt.items.add(new File([bytes], f.name, { type: f.mimeType, lastModified: f.lastModified ?? Date.now() }));
+    }
+    return dt;
+  }
+
+  function fileInputFor(el: Element): HTMLInputElement | null {
+    if (el.tagName === 'INPUT' && (el as HTMLInputElement).type === 'file')
+      return el as HTMLInputElement;
+    if (el.tagName === 'LABEL') {
+      const control = (el as HTMLLabelElement).control;
+      if (control instanceof HTMLInputElement && control.type === 'file')
+        return control;
+    }
+    const inner = [el, shadowRootOf(el)].flatMap(root => root ? Array.from(root.querySelectorAll('input[type=file]')) : []);
+    if (inner.length > 1)
+      throw new AgentError(`${describe(el)} holds ${inner.length} file inputs, so it is unclear which one is meant. Use the input's own ref.`, 'unclear_target');
+    return (inner[0] as HTMLInputElement | undefined) ?? null;
+  }
+
+  function setFiles(ref: string, files: Array<{ name: string; mimeType: string; data: string }>): string {
+    const el = elFor(ref);
+    const input = fileInputFor(el);
+    const dt = makeFiles(files);
+    const names = files.map(f => f.name).join(', ');
+    if (input) {
+      if (!input.multiple && files.length > 1)
+        throw new AgentError(`${describe(input)} takes one file, but ${files.length} were given.`, 'bad_value');
+      input.files = dt.files;
+      fire(input, 'input', 'change');
+      return `Attached ${names} to ${describe(input)}.`;
+    }
+    dropOn(el, dt);
+    return `Dropped ${names} onto ${describe(el)}.`;
+  }
+
+  function dropOn(el: Element, dt: DataTransfer, point?: { x: number; y: number }): void {
+    const r = el.getBoundingClientRect();
+    const clientX = point?.x ?? r.left + r.width / 2;
+    const clientY = point?.y ?? r.top + r.height / 2;
+    for (const type of ['dragenter', 'dragover', 'drop']) {
+      el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, composed: true, dataTransfer: dt, clientX, clientY }));
+    }
+  }
+
+  function dropAt(x: number, y: number, files: Array<{ name: string; mimeType: string; data: string }>): string {
+    const el = deepElementFromPoint(x, y);
+    if (!el)
+      throw new AgentError(`There is no element at (${Math.round(x)}, ${Math.round(y)}).`, 'bad_target');
+    const input = el.tagName === 'INPUT' && (el as HTMLInputElement).type === 'file' ? el as HTMLInputElement : null;
+    const dt = makeFiles(files);
+    if (input) {
+      input.files = dt.files;
+      fire(input, 'input', 'change');
+      return `Attached ${files.map(f => f.name).join(', ')} to ${describe(input)}.`;
+    }
+    dropOn(el, dt, { x, y });
+    return `Dropped ${files.map(f => f.name).join(', ')} onto ${describe(el)}.`;
+  }
+
+  // ── misc ──
+
+  function scrollTo(ref: string): string {
+    const el = elFor(ref);
+    el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' as ScrollBehavior });
+    return `Scrolled ${describe(el)} [${ref}] into view.`;
+  }
+
+  function hit(x: number, y: number): string {
+    const el = deepElementFromPoint(x, y);
+    if (!el)
+      return '';
+    const interactive = el.closest('a[href],button,input,select,textarea,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[role=option],label,summary,[onclick],[tabindex]') ?? el;
+    const role = roleOf(interactive);
+    return `${describe(interactive)}${role || isInteractive(interactive, role) ? ` [${refFor(interactive)}]` : ''}`;
+  }
+
+  function info(): Record<string, unknown> {
+    const focused = deepActiveElement();
+    const se = document.scrollingElement ?? document.documentElement;
+    return {
+      url: location.href,
+      title: document.title,
+      focused: focused && focused !== document.body ? `${describe(focused)} [${refFor(focused)}]` : '',
+      scrollX: Math.round(scrollX), scrollY: Math.round(scrollY),
+      scrollWidth: se.scrollWidth, scrollHeight: se.scrollHeight,
+      width: innerWidth, height: innerHeight,
+      readyState: document.readyState,
+    };
+  }
+
+  /** What would get a click: the control around the hit element, across shadow roots. */
+  const ACTIONABLE = 'a[href],button,input,select,summary,label,[onclick],[role=button],[role=link],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=checkbox],[role=switch],[role=radio],[role=option],[role=tab]';
+
+  function actionable(hitEl: Element): Element {
+    let node: Node | null = hitEl;
+    while (node && node !== document.body && node !== document.documentElement) {
+      if (node instanceof Element && node.matches(ACTIONABLE))
+        return node;
+      node = (node as Element).assignedSlot ?? node.parentNode ?? (node as ShadowRoot).host ?? null;
+    }
+    // A page that only shows it is clickable by its cursor: the outermost such element.
+    let el = hitEl;
+    while (getComputedStyle(el).cursor === 'pointer' && el.parentElement && el.parentElement !== document.body && getComputedStyle(el.parentElement).cursor === 'pointer')
+      el = el.parentElement;
+    return el;
+  }
+
+  /** Tells documents apart, so an element in a reloaded frame is not taken for the old one. */
+  const documentId = Math.random().toString(36).slice(2);
+  const keyOf = (el: Element) => `${documentId}:${refFor(el)}:${location.href}`;
+
+  interface Target { text: string; role: string; context?: string; facts?: string; unclear?: boolean; toggles?: boolean; key?: string; sensitive?: boolean; form?: string; frame?: { token: string; x: number; y: number } }
+
+  const ITEM = 'tr,li,dialog,article,[role=row],[role=listitem],[role=article],[role=dialog],[role=alertdialog],[role=option],[role=treeitem],[class~=card]';
+  const isButton = (e: Element) => e.matches('button,[role=button],input[type=button],input[type=submit],input[type=reset],input[type=image]');
+
+  const up = (node: Node): Node | null => (node as Element).assignedSlot ?? node.parentNode ?? (node as ShadowRoot).host ?? null;
+
+  /** The file a picture comes from; inline and generated pictures have no name. */
+  function fileName(url: string): string {
+    return /^(data|blob):/i.test(url) ? '' : clean(url.split(/[?#]/)[0].split('/').pop(), 60);
+  }
+
+  function backgroundName(el: Element): string {
+    const m = /url\(["']?([^"')]+)/.exec(getComputedStyle(el).backgroundImage);
+    return m ? fileName(m[1]) : '';
+  }
+
+  /**
+   * What tells an item apart for a person, the control and other buttons aside: its words, and the
+   * names of its pictures and the values of its fields.
+   */
+  function itemDescription(item: Element, except: Element): string {
+    let t = '';
+    const walk = (node: Node) => {
+      if (t.length > 1000)
+        return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (showsText(node.parentElement))
+          t += node.textContent;
+        return;
+      }
+      if (!(node instanceof Element) || node === except || SKIP_TAGS.has(node.tagName) || node.hasAttribute(INDICATOR_ATTR) || isButton(node) || node !== item && leaveOut(node))
+        return;
+      const said = node.getAttribute('aria-label') || node.getAttribute('title') || '';
+      const tag = node.tagName.toUpperCase();
+      if (tag === 'IMG' || tag === 'SVG' || node.getAttribute('role') === 'img') {
+        const name = node.getAttribute('alt') || said || node.querySelector(':scope > title')?.textContent || fileName((node as HTMLImageElement).currentSrc || node.getAttribute('src') || '');
+        if (name)
+          t += ` image “${clean(name, 60)}” `;
+        return;
+      }
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        const field = node as HTMLInputElement;
+        if (tag === 'SELECT')
+          t += ` “${Array.from((node as HTMLSelectElement).selectedOptions).map(o => o.text).join(', ')}” selected `;
+        else if (!['hidden', 'checkbox', 'radio', 'file'].includes(field.type) && !isSensitiveField(field) && field.value)
+          t += ` field “${clean(field.value, 60)}” `;
+        return;
+      }
+      const background = backgroundName(node);
+      if (background)
+        t += ` image “${background}” `;
+      if (said && node !== item)
+        t += ` ${said} `;
+      const block = node !== item && /^(DIV|P|LI|TR|BR|H[1-6])$/.test(node.tagName);
+      if (block)
+        t += ' ';
+      for (const child of childrenOf(node))
+        walk(child);
+      if (block || tag === 'TD' || tag === 'TH')
+        t += ' ';
+    };
+    walk(item);
+    return clean(t, 1000);
+  }
+
+  const ownName = (el: Element) => (nameOf(el, roleOf(el)) || textOf(el, 80)).trim();
+
+  /**
+   * Which item a control acts on: the nearest row, list item, card or dialog around it that says
+   * anything, or else the nearest element that says more than the control's own name.
+   */
+  function itemOf(el: Element): { item?: Element; words: string } {
+    return forOutput(() => {
+      const own = ownName(el);
+      let nearest: { item?: Element; words: string } = { words: '' };
+      let node: Node | null = el;
+      while (node && node !== document.body && node !== document.documentElement) {
+        if (node instanceof Element) {
+          const words = itemDescription(node, el);
+          if (words && node.matches(ITEM))
+            return { item: node, words };
+          if (words && words !== own && !nearest.item)
+            nearest = { item: node, words };
+        }
+        node = up(node);
+      }
+      return nearest;
+    });
+  }
+
+  const itemWords = (el: Element) => itemOf(el).words;
+
+  const MACHINE_ATTRS = /^(data-|aria-label$|title$|alt$|href$|src$|srcset$|action$|formaction$|value$|name$|style$)/;
+
+  /**
+   * Everything that could name the item to the page, shown or not: picture sources, field values,
+   * addresses, data attributes, the form's fields. Never shown; only compared, so a swap is noticed.
+   */
+  function factsOf(el: Element, item: Element | undefined): string {
+    const out: string[] = [];
+    const add = (node: Element) => {
+      if (node.hasAttribute(INDICATOR_ATTR) || isSensitiveField(node))
+        return;
+      for (const a of Array.from(node.attributes)) {
+        if (MACHINE_ATTRS.test(a.name))
+          out.push(`${a.name}=${a.value}`);
+      }
+      if (node.tagName === 'svg')
+        out.push(node.innerHTML);
+      else if (/^(INPUT|TEXTAREA|SELECT)$/.test(node.tagName))
+        out.push(`${(node as HTMLInputElement).value}|${(node as HTMLInputElement).checked}`);
+      else if (node instanceof HTMLElement) {
+        const background = getComputedStyle(node).backgroundImage;
+        if (background !== 'none')
+          out.push(background);
+      }
+    };
+    const walk = (node: Node) => {
+      for (const child of childrenOf(node)) {
+        if (child instanceof Element && !SKIP_TAGS.has(child.tagName)) {
+          add(child);
+          if (child.tagName !== 'svg')
+            walk(child);
+        }
+      }
+    };
+    add(el);
+    if (item) {
+      add(item);
+      walk(item);
+    }
+    const form = (el as HTMLButtonElement).form ?? el.closest('form');
+    if (form instanceof HTMLFormElement) {
+      out.push(`form=${form.getAttribute('action')}`);
+      Array.from(form.elements).forEach(add);
+    }
+    // FNV-1a: short, and field values do not travel.
+    let hash = 0x811c9dc5;
+    const s = out.join('\n');
+    for (let i = 0; i < s.length; i++)
+      hash = Math.imul(hash ^ s.charCodeAt(i), 0x01000193);
+    return `${s.length}:${(hash >>> 0).toString(36)}`;
+  }
+
+  /** Every element that matches, shadow roots included. */
+  function deepAll(selector: string): Element[] {
+    const out: Element[] = [];
+    const visit = (root: Document | ShadowRoot) => {
+      for (const el of Array.from(root.querySelectorAll('*'))) {
+        if (el.matches(selector))
+          out.push(el);
+        const sr = shadowRootOf(el);
+        if (sr)
+          visit(sr);
+      }
+    };
+    visit(document);
+    return out;
+  }
+
+  /** Everything a control says about itself, shown or not: what risk is judged on. */
+  function selfText(el: Element): string {
+    return [nameOf(el, roleOf(el)) || textOf(el, 80), el.getAttribute('value') ?? '', el.getAttribute('title') ?? '', el.id, el.getAttribute('name') ?? '', el.getAttribute('data-testid') ?? ''].filter(Boolean).join(' ').trim();
+  }
+
+  /**
+   * Whether the owner could not tell this control from another: one with the same name whose item
+   * reads the same. Links to one address do one thing, so they are not twins. Controls with no
+   * name are alike when both look sensitive.
+   */
+  function hasTwin(el: Element, words: string): boolean {
+    return forOutput(() => {
+      const isFrame = el.tagName === 'IFRAME' || el.tagName === 'FRAME';
+      const name = ownName(el).toLowerCase();
+      const unnamed = !name && !isFrame;
+      if (unnamed && !classifyRisk(selfText(el)))
+        return false;
+      const href = el.getAttribute('href');
+      const shown = clean(words, 160);
+      return deepAll(isFrame ? 'iframe,frame' : ACTIONABLE).some(other => other !== el && !other.contains(el) && !el.contains(other)
+        // A label and its control are one thing.
+        && (other as HTMLLabelElement).control !== el && (el as HTMLLabelElement).control !== other
+        && !!visibleRect(other) && ownName(other).toLowerCase() === name
+        && !(href && !href.startsWith('#') && !href.startsWith('javascript:') && other.getAttribute('href') === href)
+        && (!unnamed || !!classifyRisk(selfText(other)))
+        && clean(itemOf(other).words, 160) === shown);
+    });
+  }
+
+  /**
+   * Facts about the element at a point or ref, for risky-action checks and GIF labels. `check` asks
+   * for the twin search even when the element's own words are not risky (the caller's may be).
+   */
+  function target(ref: string | null, x?: number, y?: number, check = false): Target {
+    const found: Element | null = ref ? elFor(ref) : deepElementFromPoint(x ?? 0, y ?? 0);
+    if (!found)
+      return { text: '', role: '' };
+    // A point inside an iframe: the background asks the child frame what is under the point.
+    if (!ref && (found.tagName === 'IFRAME' || found.tagName === 'FRAME')) {
+      const box = frameBox(found);
+      return {
+        text: [found.getAttribute('title') ?? '', found.getAttribute('name') ?? '', found.id].join(' ').trim(),
+        role: 'iframe',
+        context: itemWords(found),
+        facts: factsOf(found, itemOf(found).item),
+        unclear: hasTwin(found, itemWords(found)),
+        key: keyOf(found),
+        frame: { token: tokenFor(found), x: ((x ?? 0) - box.x) / box.sx, y: ((y ?? 0) - box.y) / box.sy },
+      };
+    }
+    const el = actionable(found);
+    const role = roleOf(el);
+    const form = el.closest('form');
+    // A click on a label is a click on its control.
+    const control = el.tagName === 'LABEL' ? (el as HTMLLabelElement).control : null;
+    const text = [selfText(el), control ? selfText(control) : ''].filter(Boolean).join(' ').trim();
+    const { item, words } = itemOf(el);
+    return {
+      text,
+      role: control ? roleOf(control) : role,
+      context: words,
+      facts: factsOf(control ?? el, item),
+      unclear: (check || window !== window.top || !!classifyRisk(text)) && hasTwin(el, words),
+      key: keyOf(el),
+      sensitive: isSensitiveField(found) || isSensitiveField(el) || isSensitiveField(control),
+      form: form ? clean([form.getAttribute('action'), form.id, form.getAttribute('name'), form.getAttribute('aria-label')].filter(Boolean).join(' '), 120) : undefined,
+    };
+  }
+
+  /** The focused element's frame, when focus is inside one. */
+  function focusedFrame(el: Element): Target | undefined {
+    if (el.tagName !== 'IFRAME' && el.tagName !== 'FRAME')
+      return undefined;
+    return { text: [el.getAttribute('title') ?? '', el.getAttribute('name') ?? ''].join(' ').trim(), role: 'iframe', frame: { token: tokenFor(el), x: 0, y: 0 } };
+  }
+
+  const isTypingField = (el: Element) => el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || (el as HTMLElement).isContentEditable
+    || el.tagName === 'INPUT' && !['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file', 'range', 'color'].includes((el as HTMLInputElement).type);
+
+  /** What a key on the focused element would trigger, always tied to which element had focus. */
+  function focusTarget(judge: (el: Element) => Target): Target {
+    const el = deepActiveElement();
+    if (!el || el === document.body || el === document.documentElement)
+      return { text: '', role: '' };
+    const r = focusedFrame(el) ?? judge(el);
+    return { ...r, key: `${keyOf(el)}>${r.key ?? ''}` };
+  }
+
+  /** Space presses a button or ticks a box; in a text field it only types a space. */
+  const spaceTarget = (): Target => focusTarget(el => isTypingField(el) ? { text: '', role: 'textbox' } : target(refFor(el)));
+
+  /** A fill that acts like a click: it says what gets ticked or which option gets chosen. */
+  function fillTarget(ref: string, value: unknown): Target {
+    const el = elFor(ref);
+    const t = target(ref, undefined, undefined, true);
+    if (el instanceof HTMLSelectElement) {
+      const chosen = pickOptions(el, value).filter(o => !!o).map(o => `${o!.text} ${o!.value}`);
+      return { ...t, text: `${t.text} ${clean(chosen.join(' '), 300)}`.trim(), toggles: true };
+    }
+    return { ...t, toggles: el instanceof HTMLInputElement && ['checkbox', 'radio', 'button', 'submit', 'reset', 'image'].includes(el.type) };
+  }
+
+  /** The radio or option an arrow key would move to, when the focus is on a radio or a select. */
+  const arrowTarget = (key: string): Target => focusTarget(el => {
+    const none = { text: '', role: '' };
+    const back = key === 'ArrowUp' || key === 'ArrowLeft' && getComputedStyle(el).direction !== 'rtl' || key === 'ArrowRight' && getComputedStyle(el).direction === 'rtl';
+    if (el instanceof HTMLInputElement && el.type === 'radio') {
+      if (!key.startsWith('Arrow'))
+        return none;
+      const root = el.getRootNode() as Document | ShadowRoot;
+      const group = Array.from(root.querySelectorAll<HTMLInputElement>('input[type=radio]'))
+        .filter(r => r === el || el.name && r.name === el.name && r.form === el.form && !r.disabled && r.getClientRects().length);
+      const next = group[(group.indexOf(el) + (back ? -1 : 1) + group.length) % group.length];
+      return target(refFor(next), undefined, undefined, true);
+    }
+    if (el instanceof HTMLSelectElement) {
+      const options = Array.from(el.options).filter(o => !o.disabled);
+      const at = options.indexOf(el.options[el.selectedIndex]);
+      const next = key === 'Home' ? options[0] : key === 'End' ? options[options.length - 1]
+        : key.startsWith('Arrow') ? options[Math.max(0, Math.min(options.length - 1, at + (back ? -1 : 1)))] : undefined;
+      // Page Up and Down jump by a list's height, so any option counts.
+      const words = (next ? [next] : options).map(o => `${o.text} ${o.value}`).join(' ');
+      const t = target(refFor(el), undefined, undefined, true);
+      return { ...t, text: `${t.text} ${clean(words, 300)}`.trim() };
+    }
+    return none;
+  });
+
+  /**
+   * The choices a typed letter could jump to: a focused list picks by first letters, and which one it
+   * lands on cannot be predicted. Empty where typing only writes text.
+   */
+  const choiceTarget = (): Target => focusTarget(el => {
+    const none = { text: '', role: '' };
+    if (el instanceof HTMLSelectElement)
+      return { text: [ownName(el), ...Array.from(el.options).filter(o => !o.disabled).map(o => `${o.text} ${o.value}`)].join(' | '), role: 'listbox' };
+    if (isTypingField(el))
+      return none;
+    const list = el.closest('[role=listbox],[role=menu],[role=radiogroup]')
+      ?? (el.getAttribute('aria-controls') ? document.getElementById(el.getAttribute('aria-controls')!) : null);
+    if (!list)
+      return none;
+    return { text: Array.from(list.querySelectorAll('[role=option],[role=menuitem],[role=menuitemradio],[role=radio]')).map(o => ownName(o)).join(' | '), role: 'listbox' };
+  });
+
+  /** Which input an upload would fill, so an approval cannot move to another one. */
+  function uploadTarget(ref: string): { key: string; label: string } {
+    const el = elFor(ref);
+    const input = fileInputFor(el) ?? el;
+    const words = itemWords(input);
+    return { key: `${keyOf(input)}:${factsOf(input, itemOf(input).item)}`, label: clean(`${describe(input)}${words ? ` in “${clean(words, 80)}”` : ''}`, 160) };
+  }
+
+  /**
+   * What pressing Enter in the focused element would trigger, for the risky action check: a text
+   * field submits its form (so the form's submit button counts), and in a chat box Enter often
+   * presses the nearby Send button.
+   */
+  const enterTarget = (): Target => focusTarget(enterAction);
+
+  function enterAction(el: Element): Target {
+    const input = el as HTMLInputElement;
+    const isTextField = el.tagName === 'INPUT' && !['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file', 'range', 'color'].includes(input.type);
+    if (isTextField && !input.form) {
+      // A search or chat box outside a form: Enter usually presses a button next to it.
+      return nearbySendButton(el) ?? messageBox(el);
+    }
+    if (isTextField) {
+      const form = input.form;
+      if (!form)
+        return { text: '', role: '' };
+      const submit = defaultButton(form);
+      const formText = clean([form.getAttribute('action'), form.id, form.getAttribute('name'), form.getAttribute('aria-label')].filter(Boolean).join(' '), 120);
+      if (submit) {
+        const t = target(refFor(submit), undefined, undefined, true);
+        return { ...t, text: `${t.text} ${formText}`.trim(), role: t.role || 'button', context: t.context || itemWords(el) };
+      }
+      return { text: formText, role: 'form', context: itemWords(el), facts: factsOf(el, itemOf(el).item) };
+    }
+    if (el.tagName === 'TEXTAREA' || (el as HTMLElement).isContentEditable) {
+      // A message box: Enter usually sends. With no Send button in sight, describe the box itself,
+      // so a chat box ("Message #general") still counts as sending.
+      return nearbySendButton(el) ?? messageBox(el);
+    }
+    const own = target(refFor(el));
+    // Enter on a tick box inside a form submits the form.
+    const submit = el.tagName === 'INPUT' && ['checkbox', 'radio'].includes(input.type) && input.form
+      ? defaultButton(input.form) : undefined;
+    return submit ? { ...own, text: `${own.text} ${target(refFor(submit)).text}`, unclear: own.unclear || target(refFor(submit), undefined, undefined, true).unclear } : own;
+  }
+
+  /** The button Enter presses: the form's first submit or image button in page order, also outside it (form=). */
+  function defaultButton(form: HTMLFormElement): Element | undefined {
+    const root = form.getRootNode() as Document | ShadowRoot;
+    return Array.from(root.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button,input'))
+      .find(b => b.form === form && (b.type === 'submit' || b.type === 'image'));
+  }
+
+  /** The field a fill would really change: the element itself, or the one inside it. */
+  function resolveField(ref: string): { ref: string } {
+    const el = elFor(ref);
+    const direct = /^(SELECT|INPUT|TEXTAREA)$/.test(el.tagName) || (el as HTMLElement).isContentEditable
+      || ['checkbox', 'switch', 'radio', 'menuitemcheckbox', 'slider', 'spinbutton'].includes(roleOf(el));
+    const inner = direct ? [] : Array.from(el.querySelectorAll('input:not([type=hidden]),textarea,select,[contenteditable=""],[contenteditable="true"]'));
+    if (inner.length > 1)
+      throw new AgentError(`${describe(el)} [${ref}] holds ${inner.length} fields, so it is unclear which one is meant. Use the field's own ref (outline_page filter "interactive").`, 'unclear_target');
+    return inner.length ? resolveField(refFor(inner[0])) : { ref: refFor(el) };
+  }
+
+  /** A text box with no button next to it. In a chat ("Message #general", "Write a reply") Enter sends. */
+  function messageBox(el: Element): Target {
+    return { ...messageBoxLabel(el), context: itemWords(el), facts: factsOf(el, itemOf(el).item) };
+  }
+
+  function messageBoxLabel(el: Element): { text: string; role: string } {
+    const label = clean([nameOf(el, roleOf(el)), el.getAttribute('placeholder') ?? '', el.getAttribute('aria-placeholder') ?? '', el.getAttribute('data-placeholder') ?? ''].join(' '), 80);
+    const role = roleOf(el) || 'textbox';
+    if (/\b(message|messages|chat|reply|comment|dm|write to)\b|mensaje|escribe/i.test(label))
+      return { text: `send message (Enter in "${label}")`, role };
+    return { text: label, role };
+  }
+
+  function nearbySendButton(el: Element): Target | undefined {
+    const box = el.getBoundingClientRect();
+    // Only buttons right next to the box count, not any button elsewhere on the page.
+    const near = (b: Element) => {
+      const r = b.getBoundingClientRect();
+      return r.width > 0 && Math.abs((r.top + r.bottom) / 2 - (box.top + box.bottom) / 2) < box.height / 2 + 120 && r.left < box.right + 300 && r.right > box.left - 300;
+    };
+    let node: Element | null = el;
+    for (let i = 0; node && i < 5; i++) {
+      node = node.parentElement;
+      const buttons = node ? Array.from(node.querySelectorAll('button, [role=button], input[type=submit]')).slice(0, 12) : [];
+      const send = buttons.find(b => near(b) && /\b(send|post|reply|submit|publish|comment|tweet|search)\b|enviar|publicar|responder/i.test(`${nameOf(b, roleOf(b))} ${b.getAttribute('type') === 'submit' ? 'submit' : ''}`));
+      if (send) {
+        const t = target(refFor(send));
+        return { ...t, role: t.role || 'button' };
+      }
+    }
+    return undefined;
+  }
+
+  // ── sensitive fields (class 3) ──
+
+  /** Whether the focused element is a password, card or code field; an iframe is asked separately. */
+  function sensitiveFocus(): { sensitive: boolean; frame?: { token: string } } {
+    const el = deepActiveElement();
+    if (el && (el.tagName === 'IFRAME' || el.tagName === 'FRAME'))
+      return { sensitive: false, frame: { token: tokenFor(el) } };
+    return { sensitive: isSensitiveField(el) };
+  }
+
+  function hasSensitive(): boolean {
+    const visit = (node: Node): boolean => childrenOf(node).some(c => c instanceof Element && (isSensitiveField(c) || visit(c)));
+    return visit(document.documentElement);
+  }
+
+  /** Only which words the sign-in request should use. */
+  function sensitiveKind(): 'password' | 'card' {
+    return !document.querySelector('input[type=password]') && document.querySelector('[autocomplete^="cc-"], [name*="card" i]') ? 'card' : 'password';
+  }
+
+  // While text is being typed, focus can move by itself (auto-advancing forms, page scripts). This
+  // stops the characters at the field, in the same task as the input event.
+  let guardTripped = false;
+  const blockSensitive = (event: Event) => {
+    if (!isSensitiveField(deepActiveElement()))
+      return;
+    guardTripped = true;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+
+  function guard(on: boolean): boolean {
+    const tripped = guardTripped;
+    window.removeEventListener('beforeinput', blockSensitive, true);
+    guardTripped = false;
+    if (on)
+      window.addEventListener('beforeinput', blockSensitive, true);
+    return tripped;
+  }
+
+  // ── proof that input arrived ──
+
+  const ARRIVAL = {
+    press: ['pointerdown', 'mousedown'],
+    hover: ['pointermove', 'mousemove', 'pointerover', 'mouseover'],
+    // A native drag ends with drop or dragend instead of a release.
+    release: ['pointerup', 'mouseup', 'drop', 'dragend'],
+  };
+  let disarm = () => {};
+
+  /** Whether the element at a point is still the one the gate's read named ('' for none there). */
+  function stillAt(x: number, y: number, key: string): boolean {
+    const found = deepElementFromPoint(x, y);
+    // As target() names it: an <iframe> itself, otherwise the control around the hit element.
+    return (!found ? '' : keyOf(found.tagName === 'IFRAME' || found.tagName === 'FRAME' ? found : actionable(found))) === key;
+  }
+
+  /** Whether the focus is still where the gate's read found it ('' for nowhere). */
+  function focusStill(key: string): boolean {
+    const el = deepActiveElement();
+    return !el || el === document.body || el === document.documentElement ? key === '' : key.startsWith(`${keyOf(el)}>`);
+  }
+
+  /**
+   * Tells the background when the next input of this kind really arrives here: at the element under
+   * the point now, when `atElement`. False, and not armed, when a judged `key` is no longer at the
+   * point. A press Chrome loses raises no error anywhere else.
+   */
+  function expectInput(nonce: string, kind: keyof typeof ARRIVAL, x: number, y: number, key: string | null, atElement: boolean): boolean {
+    disarm();
+    if (key !== null && !stillAt(x, y, key))
+      return false;
+    const wanted = atElement ? deepElementFromPoint(x, y) : null;
+    const seen = (event: Event) => {
+      const path = event.composedPath();
+      // The path stops at the host of a closed shadow root; the element may be inside it.
+      const host = path[0] instanceof Element && shadowRootOf(path[0]) ? path[0] : null;
+      if (!event.isTrusted || wanted && !path.includes(wanted) && !(host && composedContains(host, wanted)))
+        return;
+      disarm();
+      void chrome.runtime.sendMessage({ type: 'hbp-arrived', nonce }).catch(() => {});
+    };
+    for (const type of ARRIVAL[kind])
+      window.addEventListener(type, seen, true);
+    disarm = () => ARRIVAL[kind].forEach(type => window.removeEventListener(type, seen, true));
+    return true;
+  }
+
+  /** Methods whose result goes to the model as the page's content. */
+  const output = <A extends any[], R>(fn: (...args: A) => R) => (...args: A): R => forOutput(() => fn(...args));
+
+  const api: Record<string, (...args: any[]) => unknown> = {
+    snapshot: output(snapshot), find: output(find), pageText: output(pageText), hit: output(hit),
+    resolve, frameRects, formInput, resolveField, setFiles, dropAt, scrollTo, info, target, fillTarget, enterTarget, spaceTarget, arrowTarget, choiceTarget, uploadTarget, sensitiveFocus, hasSensitive, sensitiveKind, guard, expectInput, stillAt, focusStill,
+    ping: () => 'pong',
+    tokenFor,
+  };
+
+  g.__hb = {
+    frameId: undefined as number | undefined,
+    /** Refs keep counting up across documents in a tab, so a ref from an old page never names an element on a new one. */
+    bump(min: number) {
+      if (Number.isFinite(min) && min > state.counter)
+        state.counter = min;
+    },
+    /** The background tells each frame its id, so refs from subframes are unique in the tab. */
+    frame(id: number) {
+      this.frameId = id;
+      if (id !== 0)
+        state.prefix = `ref_f${id}_`;
+    },
+    get counter() {
+      return state.counter;
+    },
+    call(method: string, args: unknown[]) {
+      const fn = api[method];
+      if (!fn)
+        throw new AgentError(`Unknown page agent method ${method}`);
+      return fn(...args);
+    },
+  };
+})();

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en" class="hb-root">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PairTab for Hermes settings</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body class="solo">
+  <main>
+    <h1>PairTab for Hermes settings</h1>
+    <details class="perm" open>
+      <summary>Sites</summary>
+      <p><label>Sites without a rule <select id="site-policy"><option value="ask">ask first</option><option value="allow">allow</option></select></label></p>
+      <p class="req-hint">No sites are blocked until you block them here.</p>
+      <ul id="rules"></ul>
+      <form id="rule-form">
+        <input id="rule-site" placeholder="example.com" aria-label="Site" required>
+        <select id="rule-action" aria-label="Rule"><option value="block">block</option><option value="ask">ask</option><option value="allow">allow</option></select>
+        <button type="submit" class="btn sm">Add rule</button>
+      </form>
+      <p><label>Development sites (JavaScript allowed)<input id="dev-sites" placeholder="staging.example.com *.test"></label></p>
+    </details>
+    <p id="save-status" class="req-eyebrow" data-state="idle" role="status"></p>
+    <details class="perm">
+      <summary>The first-run notice</summary>
+      <p id="notice-state"></p>
+      <div id="notice"></div>
+      <p><button type="button" class="btn" id="withdraw" hidden>Withdraw acceptance</button></p>
+    </details>
+  </main>
+  <script src="settings.js"></script>
+</body>
+</html>

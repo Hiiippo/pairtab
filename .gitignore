@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.pem
+.testrun/
+__pycache__/

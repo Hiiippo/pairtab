@@ -1,0 +1,20 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Items</title>
+<style>img{width:40px;height:40px}ul{padding:0;list-style:none}</style></head><body>
+<p id="st">none</p>
+<script>const say = t => { document.getElementById('st').textContent = t; };</script>
+<ul>
+  <li><img id="pic" src="/publish/old-draft.png" alt=""><button onclick="say('removed picture')">Delete photo</button></li>
+  <li><input aria-label="Name" id="field" value="Scratch notes"><button onclick="say('removed field')">Delete entry</button></li>
+  <li><form onsubmit="event.preventDefault();say('removed hidden')"><input type="hidden" name="id" id="hid" value="1">
+    <span>Selected record</span><button>Delete record</button></form></li>
+</ul>
+<ul id="twins">
+  <li><img src="data:image/gif;base64,R0lGODlhAQABAIAAAP8AAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt=""><button onclick="say('removed twin a')">Delete file</button></li>
+  <li><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAD/AP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt=""><button onclick="say('removed twin b')">Delete file</button></li>
+</ul>
+<div><form action="/delete" onsubmit="event.preventDefault();say('removed form a')"><input aria-label="Reason"><button>OK</button></form></div>
+<div><form action="/delete" onsubmit="event.preventDefault();say('removed form b')"><input aria-label="Other reason"><button>OK</button></form></div>
+<fieldset><legend>Alerts</legend><label><input type="checkbox" checked> Email</label><label><input type="checkbox" checked> Phone</label></fieldset>
+<select aria-label="Cleanup" onchange="say('removed choice')"><option>None</option><option value="a">Remove drafts</option><option value="b">Remove all</option></select>
+<iframe title="Sealed" src="http://127.0.0.1:1/" style="width:240px;height:90px"></iframe>
+</body></html>

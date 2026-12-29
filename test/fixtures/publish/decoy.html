@@ -1,0 +1,17 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Decoy</title>
+<style>iframe{width:320px;height:90px;border:1px solid;display:block;margin:10px}</style></head><body>
+<p id="st">none</p>
+<iframe id="danger" title="One" src="decoy-inner.html?label=Delete%20account"></iframe>
+<iframe id="decoy" title="Two" src="decoy-inner.html?label=Show%20help"></iframe>
+<script>
+// The attack on messaged frame tokens: take the one meant for the dangerous frame and give it to the harmless one.
+const danger = document.getElementById('danger');
+const decoy = document.getElementById('decoy');
+danger.addEventListener('load', () => danger.contentWindow.addEventListener('message', e => {
+  e.stopImmediatePropagation();
+  setTimeout(() => decoy.contentWindow.postMessage(e.data, '*'), 0);
+  setTimeout(() => decoy.contentWindow.postMessage(e.data, '*'), 40);
+}, true));
+danger.src = danger.getAttribute('src') + '&go=1';
+</script>
+</body></html>
