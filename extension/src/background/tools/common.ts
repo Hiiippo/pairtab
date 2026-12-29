@@ -4,6 +4,7 @@ import { dialogError } from '../input';
 import type { Session } from '../sessions';
 import { sessions } from '../sessions';
 import { assertNotHeld, holdOn, takeOutcome } from '../signin';
+import { dialogHidden } from '../framerules';
 import { blockedBy, checkSite, unapproved } from '../policy';
 import { hostnameOf, isRestrictedUrl, redactText, redactUrl, sleep, ToolError } from '../util';
 
@@ -97,8 +98,7 @@ export async function settleAfterAction(session: Session, tabId: number, beforeU
 
 /** What a dialog says, unless it belongs to a page or frame the agent may not read. */
 export async function dialogWords(session: Session, tabId: number, dialog: { message: string; url?: string } | undefined): Promise<string> {
-  const url = (await chrome.tabs.get(tabId).catch(() => undefined))?.url ?? '';
-  return await blockedBy(url) || await blockedBy(dialog?.url ?? '') || await unapproved(session, url) ? '' : `: \"${dialog?.message ?? ''}\"`;
+  return await dialogHidden(tabId, dialog) ? '' : `: \"${dialog?.message ?? ''}\"`;
 }
 
 /**

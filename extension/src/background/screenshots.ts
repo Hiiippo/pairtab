@@ -176,6 +176,7 @@ export async function screenshot(session: Session, tabId: number, scale = 1): Pr
   const vp = await viewport(tabId);
   const frame = await frameFor(vp.width, vp.height);
   const full = await capture(tabId, { width: frame.width, height: frame.height });
+  // A picture dropped by the caller's check stays under an id nobody was told.
   session.frames.set(tabId, frame);
   const shot = rememberShot(session, tabId, full);
   let image = full;

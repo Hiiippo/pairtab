@@ -22,14 +22,18 @@ These are enforced in the extension.
 - **Only you approve** (every time, in an extension window or the side panel): actions recognised as buying, paying,
   sending, publishing, deleting or removing, account and permission changes; uploads; downloads; and pasting your
   clipboard with a paste key. There is no agent flag or setting to skip it. The check is made on the element that will
-  receive the input, directly before the input, and again after you answer. A control in a dialog is also judged by
-  what the dialog says (a Cancel or Close button only when the dialog uses that same word). Unattended runs (cron, `-q`) never wait: they get "needs owner"
+  receive the input, directly before the input, and again after you answer. A control in a dialog or popover is also
+  judged by what it says (a Cancel or Close button only when the dialog uses that same word); if there is too much in
+  it to read through, you are asked. Unattended runs (cron, `-q`) never wait: they get "needs owner"
   and carry on.
 - **New sites are asked about** once per session. This is the default. In Settings you may choose "allow" for all
   sites: agents then use every site you are signed in to, except those you block, without asking first. Sensitive
   actions are still asked about, as far as they are recognised. When a link or redirect leads to a site not yet
   allowed, the request for the page has already been sent; the agent gets the site's name, but no title, path or
-  content until you say yes.
+  content until you say yes. The tab's page is checked again at every read and before every press or key.
+- **The question is about the tab's page, not about frames in it.** A page you allowed may hold frames from other
+  sites, also from sites you were never asked about. The agent reads them and can act in them without a further
+  question (sensitive actions are still asked about). To keep a site out entirely, **block it**.
 - **Unclear means no.** A sensitive action is refused without a question when what would receive it cannot be read
   (some frames), or when another control has the same name and its row or card reads the same. Typing letters into a
   list with a sensitive choice is refused; agents must set the value with `fill`, which asks about that choice.
@@ -40,8 +44,11 @@ These are enforced in the extension.
 - **Blocked sites:** agent tabs cannot open them, and every request those tabs make to a blocked domain is refused
   (also pictures, scripts and fetches from other pages).
 - **Rules for a path** (`https://site/admin`): the tab's address and every frame's are checked before anything is read
-  from it or sent to it. While a tab shows a blocked frame there are also no screenshots, console messages or scripts
-  there. The request itself is only refused when the address is written plainly. Other spellings are matched as most
+  from it or sent to it, and a page loaded from a blocked address stays blocked if it changes the address it shows.
+  While a tab shows a blocked frame there are also no screenshots, console messages or scripts there, and a tab whose
+  frames keep loading blocked addresses gets no screenshots. Console messages and requests that came from a blocked
+  page or frame are not shown, also afterwards; dialog words are withheld while the tab holds one. The request itself
+  is only refused when the address is written plainly. Other spellings are matched as most
   servers read them, but **servers differ**: some read spellings as the same page that are not matched here. A rule
   holds for the scheme written in it only: one for `https://` does not cover `http://`. **If it matters, block the
   whole domain.**

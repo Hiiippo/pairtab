@@ -19,6 +19,17 @@ const RISKY: Array<{ kind: string; verb: string; re: RegExp }> = [
   { kind: 'delete', verb: 'delete or remove something', re: /\b(remove|discard|reset|move to (the )?(trash|bin)|clear (all( data)?|data|history))\b|\bfjern\b|\bopsig\b/i },
 ];
 
+/** What a dialog says about the outcome is telling too: "If not, it is deleted." */
+const DIALOG_ONLY = /\b(deleted|deleting|deletion|erased|removed|removal)\b|\bslettes\b/i;
+
+export function classifyDialog(text: string): Risk | null {
+  const risk = classifyRisk(text);
+  if (risk)
+    return risk;
+  const m = DIALOG_ONLY.exec(text.normalize('NFKC').replace(UNSEEN, ''));
+  return m ? { kind: 'delete', verb: 'delete or remove something', matched: m[0] } : null;
+}
+
 export function classifyRisk(text: string): Risk | null {
   const seen = text.normalize('NFKC').replace(UNSEEN, '');
   // Ids and data attributes such as "delete-account" or "buyNow" count like words.

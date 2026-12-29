@@ -6,7 +6,7 @@ import { ownerDid } from './audit';
 import type { Hop } from './delivery';
 import { showDenied } from './indicator';
 import { frames } from './page';
-import { classifyRisk } from './risk';
+import { classifyDialog, classifyRisk } from './risk';
 import type { Session } from './sessions';
 import { sessions } from './sessions';
 import { getSettings, saveSettings } from './settings';
@@ -100,6 +100,8 @@ export interface RiskTarget {
   frameId?: number;
   /** For a control in a dialog: what the dialog says. Judged like the control's own words. */
   dialog?: string;
+  /** The dialog around it was too large to read through. */
+  vast?: boolean;
   /** A password, card or code field. */
   sensitive?: boolean;
   /** The frames that lead to a point's target, so input can be sent to the one judged. */
@@ -131,7 +133,9 @@ export async function checkRisk(ctx: Ctx, readTarget: () => Promise<RiskTarget>,
   if (target.unreadable)
     throw unclear(ctx, 'what would receive this input cannot be checked.');
   const own = classifyRisk(target.text);
-  const risk = own ?? (target.dialog ? classifyRisk(target.dialog) : null);
+  // What could not be read through may say anything, so the owner is asked.
+  const risk = own ?? (target.dialog ? classifyDialog(target.dialog) : null)
+    ?? (target.vast ? { kind: 'other', verb: 'use a control in a very large dialog', matched: '' } : null);
   const identity = identityOf(target);
   if (!risk || approved?.has(identity))
     return target;

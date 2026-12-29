@@ -1,6 +1,6 @@
 import { callFrame, childFrames, ensureAgent, frames, parseRef } from '../page';
-import { capLines, redactText, redactUrl, sleep, text, ToolError } from '../util';
-import { checkContinue, useTab, type ToolFn } from './common';
+import { capLines, redactText, sleep, text, ToolError } from '../util';
+import { checkContinue, shownTab, useTab, type ToolFn } from './common';
 
 interface Item { depth: number; line?: string; frame?: string }
 
@@ -26,6 +26,8 @@ async function outline(tabId: number, frameId: number, opts: Record<string, unkn
       lines.push(...child.lines);
       truncated ||= child.truncated;
     } catch (error: any) {
+      if (error?.code === 'site_not_allowed')
+        throw error;
       lines.push(`${'  '.repeat(interactive ? 0 : item.depth)}(frame content not readable: ${String(error?.message ?? error).slice(0, 80)})`);
     }
   }
@@ -47,7 +49,8 @@ export const readPage: ToolFn = async (ctx, args) => {
     refId = parsed.ref;
   }
   const result = await outline(tabId, frameId, { filter, depth, refId }, { frames: 30 });
-  const header = [`URL: ${redactUrl(tab.url ?? '')}`, `Title: ${redactText(tab.title ?? '')}`, result.header].filter(Boolean).join('\n');
+  const shown = await shownTab(ctx.session, tab);
+  const header = [`URL: ${shown.url ?? ''}`, `Title: ${shown.title ?? ''}`, result.header].filter(Boolean).join('\n');
   if (!result.lines.length) {
     return text(`${header}\n\n${filter === 'interactive' ? 'No interactive elements found.' : 'The page has no readable content yet.'}`);
   }
@@ -72,7 +75,10 @@ export const find: ToolFn = async (ctx, args) => {
       const r = await callFrame<{ matches: Array<{ line: string; score: number }>; total: number }>(tabId, f.frameId, 'find', query, { limit: 20 });
       total += r.total;
       results.push(...r.matches.map(m => ({ ...m, frameId: f.frameId })));
-    } catch {}
+    } catch (error: any) {
+      if (error?.code === 'site_not_allowed')
+        throw error;
+    }
   }
   results.sort((a, b) => b.score - a.score);
   const top = results.slice(0, 20);
@@ -88,7 +94,8 @@ export const getPageText: ToolFn = async (ctx, args) => {
   const maxChars = args.max_chars !== undefined ? Math.max(500, Number(args.max_chars)) : 50_000;
   const tab = await chrome.tabs.get(tabId);
   const r = await callFrame<{ text: string; source: string }>(tabId, 0, 'pageText', { maxChars: maxChars + 1 });
-  const header = `Title: ${redactText(tab.title ?? '')}\nURL: ${redactUrl(tab.url ?? '')}\nSource: ${r.source === 'body' ? 'whole page' : `<${r.source}> element`}\n\n`;
+  const shown = await shownTab(ctx.session, tab);
+  const header = `Title: ${shown.title ?? ''}\nURL: ${shown.url ?? ''}\nSource: ${r.source === 'body' ? 'whole page' : `<${r.source}> element`}\n\n`;
   if (!r.text.trim())
     return text(`${header}(No text found. The content may be in a frame, a canvas or images; try outline_page or a screenshot.)`);
   return text(capLines(header + r.text, maxChars + header.length, 'Pass a larger max_chars to read more.'));
@@ -105,7 +112,11 @@ export const waitFor: ToolFn = async (ctx, args) => {
   while (true) {
     checkContinue(ctx);
     await ensureAgent(tabId, [0]).catch(() => {});
-    const r = await callFrame<{ text: string }>(tabId, 0, 'pageText', { maxChars: 200_000 }).catch(() => undefined);
+    const r = await callFrame<{ text: string }>(tabId, 0, 'pageText', { maxChars: 200_000 }).catch(error => {
+      if (error?.code === 'site_not_allowed')
+        throw error;
+      return undefined;
+    });
     // Again: a call cancelled while the page was being read answers nothing about it.
     checkContinue(ctx);
     const there = !!r && r.text.toLowerCase().includes(wanted.toLowerCase());

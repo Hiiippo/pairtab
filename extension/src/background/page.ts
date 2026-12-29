@@ -2,7 +2,7 @@
 // in each frame of an owned tab. It is injected on demand, only into the session's own tabs.
 
 import { debuggerFor, tabIsOwned, type OwnContext } from './cdp';
-import { blockedFrameError, checkFrame } from './framerules';
+import { assertPageAllowed, blockedFrameError, checkFrame } from './framerules';
 import { blockedBy } from './policy';
 import { sleep, ToolError, withTimeout } from './util';
 
@@ -59,6 +59,7 @@ export async function callFrame<T = any>(tabId: number, frameId: number, method:
   const exempt = method === 'ping' || method === 'guard' || method === 'tokenFor';
   for (let attempt = 0; attempt < 2; attempt++) {
     let results: chrome.scripting.InjectionResult<any>[];
+    // Every read and input is bound to the document that was checked: a page that has left since gets nothing.
     const documentId = exempt ? undefined : await checkFrame(tabId, frameId);
     try {
       // A page stuck in a loop never answers; give up so the session's later calls can run.
@@ -86,6 +87,8 @@ export async function callFrame<T = any>(tabId: number, frameId: number, method:
     // The address can change without a new document; what came from a blocked one is dropped.
     if (documentId && await blockedBy(String(wrapped?.__u ?? '')))
       throw blockedFrameError();
+    if (documentId && frameId === 0)
+      await assertPageAllowed(tabId, String(wrapped?.__u ?? ''));
     if (frameId === 0 && typeof wrapped?.__c === 'number')
       refCounters.set(tabId, Math.max(refCounters.get(tabId) ?? 0, wrapped.__c));
     const value = wrapped?.__v;
@@ -178,6 +181,19 @@ export async function childFrames(tabId: number, parentId: number): Promise<Map<
     }
   }
   return map;
+}
+
+/**
+ * The frame an element holds: its id; null when it holds no page (an <object> or <embed> showing a
+ * picture, say), which is certain only once every child frame has another element; undefined when
+ * that cannot be told.
+ */
+export async function childOf(tabId: number, parentId: number, holder: { token: string; optional?: boolean }): Promise<number | null | undefined> {
+  const map = await childFrames(tabId, parentId);
+  const child = map.get(holder.token);
+  if (child !== undefined || !holder.optional)
+    return child;
+  return (await frames(tabId)).filter(f => f.parentFrameId === parentId).length === map.size ? null : undefined;
 }
 
 /** Where a frame's viewport lies inside the top-level viewport (CSS pixels), and its scale there. */

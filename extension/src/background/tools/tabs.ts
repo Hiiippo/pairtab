@@ -4,7 +4,7 @@ import { blockedBy, checkRisk, checkSite } from '../policy';
 import { sessions, type Session } from '../sessions';
 import { assertNotHeld } from '../signin';
 import { hostnameOf, isRestrictedUrl, redactUrl, sleep, text, ToolError } from '../util';
-import { blockedFrameError } from '../framerules';
+import { blockedFrameError, dialogHidden } from '../framerules';
 import { testHooks } from '../screenshots';
 import { dialogWords, normalizeUrl, shownTab, tabLine, useTab, waitForLoad, type ToolFn } from './common';
 
@@ -284,7 +284,7 @@ export const handleDialog: ToolFn = async (ctx, args) => {
   if (!d.dialog)
     return text('No JavaScript dialog is open in this tab.');
   const info = d.dialog;
-  const blocked = !!await blockedBy((await chrome.tabs.get(tabId)).url ?? '') || !!await blockedBy(info.url ?? '');
+  const blocked = await dialogHidden(tabId, info);
   if (args.accept && blocked)
     throw blockedFrameError();
   // Accepting "Delete all files?" is the delete. Unapproved sites are asked about before that too.
@@ -298,7 +298,7 @@ export const handleDialog: ToolFn = async (ctx, args) => {
   await d.send('Page.handleJavaScriptDialog', { accept: !!args.accept, promptText: typeof args.promptText === 'string' ? args.promptText : undefined });
   d.dialog = undefined;
   await sleep(100);
-  return text(blocked ? 'Dismissed the dialog of a blocked site.' : `${args.accept ? 'Accepted' : 'Dismissed'} the ${info.type} dialog${words.replace(/^:/, '')}.`);
+  return text(blocked ? 'Dismissed the dialog without reading it: it may belong to a blocked site.' : `${args.accept ? 'Accepted' : 'Dismissed'} the ${info.type} dialog${words.replace(/^:/, '')}.`);
 };
 
 

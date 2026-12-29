@@ -72,6 +72,9 @@ export interface ConsoleEntry {
   text: string;
   source?: string;    // url:line
   time: number;
+  /** The tab's address then, and those of the frame it came from and the frames around it. */
+  page?: string;
+  from?: string[];
 }
 
 export interface NetworkEntry {
@@ -87,6 +90,8 @@ export interface NetworkEntry {
   fromCache?: boolean;
   start: number;
   end?: number;
+  page?: string;
+  from?: string[];
 }
 
 export interface DialogInfo { type: string; message: string; defaultPrompt?: string; url?: string }
@@ -136,6 +141,11 @@ export class TabDebugger {
   readonly pageContexts = new Map<string, { id: number; uniqueId: string; origin: string }>();
   private watchingFrames = false;
   private frameSetup: Promise<unknown>[] = [];
+  // Where messages and requests come from. Kept after a frame is gone, as its messages are.
+  private frameAddresses = new Map<string, { url?: string; parent?: string }>();
+  private contextOrigins = new Map<number, { frameId: string; from: string[] }>();
+  private requestOrigins = new Map<string, { page: string; from: string[] }>();
+  private mainFrame = '';
 
   constructor(tabId: number) {
     this.tabId = tabId;
@@ -193,8 +203,11 @@ export class TabDebugger {
     this.host = hostnameOf(url);
     // Not this.send(): that waits for attach() to finish.
     const direct = (method: string, params?: Record<string, unknown>) => command({ tabId: this.tabId }, method, params);
+    // In one go, so that no frame added meanwhile gets between them; Chrome answers them in order. The
+    // frame tree comes first: what Runtime and Log replay is told apart by the frame it came from.
     await Promise.all([
       direct('Page.enable'),
+      direct('Page.getFrameTree').then(r => this.seedFrames(r.frameTree)),
       direct('Runtime.enable'),
       direct('Network.enable', { maxPostDataSize: 0 }),
       direct('Log.enable'),
@@ -328,9 +341,59 @@ export class TabDebugger {
     return sessionId !== undefined;
   }
 
+  private noteFrame(frameId: string, url?: string, parent?: string): void {
+    const known = this.frameAddresses.get(frameId);
+    this.frameAddresses.set(frameId, { url: url ?? known?.url, parent: parent ?? known?.parent });
+    if (url !== undefined && !(parent ?? known?.parent))
+      this.mainFrame = frameId;
+    if (this.frameAddresses.size > 2000)
+      this.frameAddresses.delete(this.frameAddresses.keys().next().value!);
+  }
+
+  private seedFrames(tree: any): void {
+    const f = tree?.frame;
+    if (!f)
+      return;
+    this.noteFrame(f.id, `${f.url}${f.urlFragment ?? ''}`, f.parentId);
+    for (const child of tree.childFrames ?? [])
+      this.seedFrames(child);
+  }
+
+  /** The addresses of a frame and of those around it. */
+  private addresses(frameId: string | undefined): string[] {
+    const out: string[] = [];
+    for (let id = frameId, depth = 0; id && depth < 30; depth++) {
+      const f = this.frameAddresses.get(id);
+      if (f?.url)
+        out.push(f.url);
+      id = f?.parent;
+    }
+    return out;
+  }
+
+  private pageNow(): string {
+    return this.frameAddresses.get(this.mainFrame)?.url ?? '';
+  }
+
+  private fromContext(contextId: number | undefined): { page: string; from?: string[] } {
+    const context = contextId === undefined ? undefined : this.contextOrigins.get(contextId);
+    return { page: this.pageNow(), from: context && [...new Set([...context.from, ...this.addresses(context.frameId)])] };
+  }
+
   private trackPageContexts(method: string, params: any): void {
+    if (method === 'Page.frameAttached')
+      this.noteFrame(params.frameId, undefined, params.parentFrameId);
+    else if (method === 'Page.frameNavigated')
+      this.noteFrame(params.frame.id, `${params.frame.url}${params.frame.urlFragment ?? ''}`, params.frame.parentId);
+    else if (method === 'Page.navigatedWithinDocument')
+      this.noteFrame(params.frameId, params.url);
     if (method === 'Runtime.executionContextCreated') {
       const c = params.context ?? {};
+      if (c.auxData?.frameId) {
+        this.contextOrigins.set(c.id, { frameId: c.auxData.frameId, from: this.addresses(c.auxData.frameId) });
+        if (this.contextOrigins.size > 2000)
+          this.contextOrigins.delete(this.contextOrigins.keys().next().value!);
+      }
       if (c.auxData?.isDefault && c.auxData.frameId && c.uniqueId)
         this.pageContexts.set(c.auxData.frameId, { id: c.id, uniqueId: c.uniqueId, origin: String(c.origin ?? '') });
     } else if (method === 'Runtime.executionContextDestroyed') {
@@ -364,17 +427,20 @@ export class TabDebugger {
           text: (params.args ?? []).map(formatRemoteObject).join(' '),
           source: stackSource(params.stackTrace),
           time: Date.now(),
+          ...this.fromContext(params.executionContextId),
         });
         break;
       case 'Runtime.exceptionThrown': {
         const d = params.exceptionDetails ?? {};
         const description = d.exception?.description ?? d.text ?? 'Uncaught exception';
-        this.pushConsole({ level: 'exception', text: description, source: d.url ? `${d.url}:${(d.lineNumber ?? 0) + 1}` : stackSource(d.stackTrace), time: Date.now() });
+        this.pushConsole({ level: 'exception', text: description, source: d.url ? `${d.url}:${(d.lineNumber ?? 0) + 1}` : stackSource(d.stackTrace), time: Date.now(), ...this.fromContext(d.executionContextId) });
         break;
       }
       case 'Log.entryAdded': {
         const e = params.entry ?? {};
-        this.pushConsole({ level: e.level === 'error' ? 'error' : e.level === 'warning' ? 'warn' : 'browser', text: `[${e.source}] ${e.text}`, source: e.url ? `${e.url}${e.lineNumber !== undefined ? ':' + (e.lineNumber + 1) : ''}` : undefined, time: Date.now() });
+        // The browser's own messages name no frame; one about a request has the request's.
+        const origin = this.requestOrigins.get(e.networkRequestId) ?? { page: this.pageNow(), from: [this.pageNow(), ...(e.url ? [e.url] : [])] };
+        this.pushConsole({ level: e.level === 'error' ? 'error' : e.level === 'warning' ? 'warn' : 'browser', text: `[${e.source}] ${e.text}`, source: e.url ? `${e.url}${e.lineNumber !== undefined ? ':' + (e.lineNumber + 1) : ''}` : undefined, time: Date.now(), ...origin });
         break;
       }
       case 'Network.requestWillBeSent': {
@@ -386,7 +452,16 @@ export class TabDebugger {
           this.network.delete(params.requestId);
           this.network.set(`${params.requestId}:${existing.start}`, existing);
         }
+        const documentUrl = String(params.documentURL ?? '');
+        const origin = {
+          page: params.type === 'Document' && params.frameId === this.mainFrame ? documentUrl : this.pageNow(),
+          from: [...new Set([documentUrl, ...this.addresses(params.frameId)])],
+        };
+        this.requestOrigins.set(params.requestId, origin);
+        if (this.requestOrigins.size > MAX_NETWORK)
+          this.requestOrigins.delete(this.requestOrigins.keys().next().value!);
         this.network.set(params.requestId, {
+          ...origin,
           id: params.requestId,
           url: String(params.request?.url ?? '').slice(0, 2000),
           method: params.request?.method ?? 'GET',

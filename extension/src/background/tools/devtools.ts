@@ -1,5 +1,5 @@
 import { debuggerFor, existingDebugger, formatRemoteObject, type TabDebugger } from '../cdp';
-import { assertNoBlockedFrame } from '../framerules';
+import { assertNoBlockedFrame, recordHidden } from '../framerules';
 import { pageHasSensitiveField } from '../guard';
 import { beforeInput } from '../newtabs';
 import { blockedBy, unapproved } from '../policy';
@@ -7,7 +7,7 @@ import { testHooks } from '../screenshots';
 import { getSettings, isDevHost } from '../settings';
 import { holdError, holdOn } from '../signin';
 import { capLines, hostnameOf, redactText, redactUrl, sleep, text, ToolError } from '../util';
-import { useTab, type Ctx, type ToolFn } from './common';
+import { dialogWords, useTab, type Ctx, type ToolFn } from './common';
 
 /** True only in the test build. */
 declare const __HB_TEST__: boolean;
@@ -133,7 +133,7 @@ export const javascriptTool: ToolFn = async (ctx, args) => {
     clearTimeout(timer);
   }
   if (r === 'dialog')
-    return text(`The code opened a JavaScript ${d.dialog?.type} dialog: "${d.dialog?.message}". It blocks the page until answered with dialog.`);
+    return text(`The code opened a JavaScript ${d.dialog?.type} dialog${await dialogWords(ctx.session, tabId, d.dialog)}. It blocks the page until answered with dialog.`);
   if (r === 'timeout') {
     await d.send('Runtime.terminateExecution').catch(() => {});
     throw new ToolError('The code ran for more than 30 seconds and was stopped.', 'timeout');
@@ -174,7 +174,7 @@ export const readConsole: ToolFn = async (ctx, args) => {
   await assertNoBlockedFrame(tabId);
   const hidden = new Set<object>();
   for (const e of d.console) {
-    if (e.source && await blockedBy(e.source.replace(/(:\d+)+$/, '')))
+    if (await recordHidden(tabId, e) || e.source && await blockedBy(e.source.replace(/(:\d+)+$/, '')))
       hidden.add(e);
   }
   let entries = d.console.filter(e => !hidden.has(e) && (!args.onlyErrors || e.level === 'error' || e.level === 'exception') && (!pattern || e.text.toLowerCase().includes(pattern) || e.level.includes(pattern)));
@@ -187,7 +187,7 @@ export const readConsole: ToolFn = async (ctx, args) => {
   if (!entries.length)
     return text(`No console messages${args.pattern ? ` containing "${args.pattern}"` : ''}${args.onlyErrors ? ' (errors only)' : ''} in tab ${tabId} since it joined the session or last changed site.`, { messages: [] });
   // Addresses in messages and their sources carry codes too.
-  entries = entries.map(e => ({ ...e, text: redactText(e.text), source: e.source && redactText(e.source) }));
+  entries = entries.map(({ page, from, ...e }) => ({ ...e, text: redactText(e.text), source: e.source && redactText(e.source) }));
   const lines = entries.map(e => `${new Date(e.time).toISOString().slice(11, 23)} [${e.level}] ${e.text.length > 2000 ? e.text.slice(0, 2000) + '…' : e.text}${e.source ? `  (${e.source})` : ''}`);
   return text(capLines(`${entries.length} console message(s) from tab ${tabId}, oldest first:\n${lines.join('\n')}`, 50_000, 'Use pattern or limit to read fewer.'), { messages: entries });
 };
@@ -197,7 +197,13 @@ export const readNetwork: ToolFn = async (ctx, args) => {
   const d = existingDebugger(tabId) ?? debuggerFor(tabId);
   await d.ensureAttached().catch(() => {});
   const pattern = args.urlPattern ? String(args.urlPattern) : '';
-  let entries = [...d.network.values()].map(e => ({ ...e, url: redactUrl(e.url) })).filter(e => !pattern || e.url.includes(pattern));
+  const shown = [];
+  for (const e of [...d.network.values()]) {
+    const { page, from, ...entry } = e;
+    if (!await recordHidden(tabId, e))
+      shown.push(entry);
+  }
+  let entries = shown.map(e => ({ ...e, url: redactUrl(e.url) })).filter(e => !pattern || e.url.includes(pattern));
   const limit = Math.max(1, Number(args.limit ?? 100));
   entries = entries.slice(-limit);
   if (args.clear) {

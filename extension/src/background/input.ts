@@ -6,7 +6,7 @@ import { expectArrival, notConfirmed, spotFor, type Hop, type Spot } from './del
 import { frameSessions } from './page';
 import { EDITING_COMMANDS, keyForChar, lookupKey, MODIFIER_BITS, modifierKey, type KeyDef } from './keys';
 import { beforeInput } from './newtabs';
-import { blockedBy } from './policy';
+import { assertTabAllowed, dialogHidden } from './framerules';
 import { isRestrictedUrl, sleep, ToolError, withTimeout } from './util';
 
 const isMac = navigator.userAgent.includes('Mac OS X');
@@ -26,11 +26,16 @@ async function assertWebPage(tabId: number): Promise<void> {
     throw new ToolError('This tab left the web page, so no more input was sent. Agents may not control browser or extension pages.', 'restricted');
 }
 
-/** Runs a CDP input command, but returns early if a JavaScript dialog opens meanwhile. */
-async function guarded<T>(d: TabDebugger, run: () => Promise<T>): Promise<T | undefined> {
+/**
+ * Runs a CDP input command, but returns early if a JavaScript dialog opens meanwhile. Unless it only
+ * lets go of a button or key, the page the tab shows must still be one the owner allows.
+ */
+async function guarded<T>(d: TabDebugger, run: () => Promise<T>, letGo = false): Promise<T | undefined> {
   if (d.dialog)
     throw await dialogError(d);
   await assertWebPage(d.tabId);
+  if (!letGo)
+    await assertTabAllowed(d.tabId);
   let off: () => void = () => {};
   const dialog = new Promise<'dialog'>(resolve => {
     off = d.onEvent(method => {
@@ -52,7 +57,7 @@ const act = (d: TabDebugger, method: 'Input.dispatchMouseEvent' | 'Input.dispatc
   guarded(d, async () => {
     await beforeInput(d.tabId);
     return d.send(method, params, sessionId);
-  });
+  }, params.type === 'mouseReleased' || params.type === 'keyUp');
 
 /** Judges the point as the page is now and says which frames lead to it. */
 type Locate = () => Promise<Hop[] | undefined>;
@@ -79,8 +84,8 @@ async function release(d: TabDebugger, spot: Spot, params: Record<string, unknow
 
 export async function dialogError(d: TabDebugger): Promise<ToolError> {
   const info = d.dialog!;
-  // A dialog from a blocked frame keeps its words.
-  const words = await blockedBy(info.url ?? '') ? '' : `: "${info.message}"`;
+  // A dialog from a page or frame the agent may not read keeps its words.
+  const words = await dialogHidden(d.tabId, info) ? '' : `: "${info.message}"`;
   return new ToolError(`A JavaScript ${info.type} dialog is open in this tab${words}. It blocks the page. Answer it with dialog (accept true or false) first.`, 'dialog_open');
 }
 

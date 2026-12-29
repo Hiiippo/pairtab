@@ -2,7 +2,7 @@
 // isolated world. It builds the page outline with ref ids, finds elements, extracts text and fills
 // forms. Refs map to elements through WeakRefs, so they live as long as the element does.
 
-import { classifyRisk } from '../background/risk';
+import { classifyDialog, classifyRisk } from '../background/risk';
 import { isSensitiveField } from './sensitive';
 
 type Opts = Record<string, any>;
@@ -49,6 +49,13 @@ interface Item { depth: number; line?: string; frame?: string }
       this.code = code;
     }
   }
+
+  /** Elements that can hold a page of their own. */
+  const holdsPage = (el: Element) => /^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME)$/i.test(el.tagName);
+  const PAGE_HOLDERS = 'iframe,frame,object,embed,fencedframe';
+
+  /** An <object> or <embed> may show a picture or nothing: only the background can tell. */
+  const mayBePlain = (el: Element) => /^(OBJECT|EMBED)$/i.test(el.tagName) && !(el as HTMLObjectElement).contentWindow;
 
   // ── refs ──
 
@@ -1053,7 +1060,7 @@ interface Item { depth: number; line?: string; frame?: string }
     let covered: string | undefined;
     if (inView) {
       const hit = deepElementFromPoint(x, y);
-      if (!reaches(hit, target, el) && hit && !(hit.tagName === 'IFRAME' && target.tagName === 'IFRAME'))
+      if (!reaches(hit, target, el) && hit && !(holdsPage(hit) && holdsPage(target)))
         covered = describe(hit);
     }
     return { x, y, desc: describe(el), covered, inViewport: inView };
@@ -1137,7 +1144,7 @@ interface Item { depth: number; line?: string; frame?: string }
   function frameRects(): Array<{ token: string; x: number; y: number; sx: number; sy: number }> {
     const out: Array<{ token: string; x: number; y: number; sx: number; sy: number }> = [];
     const visit = (root: Document | ShadowRoot) => {
-      for (const el of Array.from(root.querySelectorAll('iframe,frame')))
+      for (const el of Array.from(root.querySelectorAll(PAGE_HOLDERS)))
         out.push({ token: tokenFor(el), ...frameBox(el) });
       for (const el of Array.from(root.querySelectorAll('*'))) {
         const sr = shadowRootOf(el);
@@ -1410,7 +1417,7 @@ interface Item { depth: number; line?: string; frame?: string }
   const documentId = Math.random().toString(36).slice(2);
   const keyOf = (el: Element) => `${documentId}:${refFor(el)}:${location.href}`;
 
-  interface Target { text: string; name?: string; inside?: string; fields?: string; role: string; context?: string; dialog?: string; facts?: string; unclear?: boolean; toggles?: boolean; key?: string; sensitive?: boolean; form?: string; frame?: { token: string; x: number; y: number } }
+  interface Target { text: string; name?: string; inside?: string; fields?: string; role: string; context?: string; dialog?: string; vast?: boolean; facts?: string; unclear?: boolean; toggles?: boolean; key?: string; sensitive?: boolean; form?: string; frame?: { token: string; x: number; y: number; key?: string; optional?: boolean } }
 
   const ITEM = 'tr,li,dialog,article,[role=row],[role=listitem],[role=article],[role=dialog],[role=alertdialog],[role=option],[role=treeitem],[class~=card]';
   const isButton = (e: Element) => e.matches('button,[role=button],input[type=button],input[type=submit],input[type=reset],input[type=image]');
@@ -1431,10 +1438,12 @@ interface Item { depth: number; line?: string; frame?: string }
    * What tells an item apart for a person, the control and other buttons aside: its words, and the
    * names of its pictures and the values of its fields.
    */
-  function itemDescription(item: Element, except: Element, fields?: string[], limit = 1000): string {
+  function itemDescription(item: Element, except: Element, fields?: string[], limit = 1000, budget?: Budget): string {
     let t = '';
     const walk = (node: Node) => {
-      if (t.length > limit)
+      if (budget && (t.length > limit || --budget.nodes < 0 || budget.nodes % 100 === 0 && performance.now() > budget.until))
+        budget.over = true;
+      if (t.length > limit || budget?.over)
         return;
       if (node.nodeType === Node.TEXT_NODE) {
         if (showsText(node.parentElement))
@@ -1625,14 +1634,14 @@ interface Item { depth: number; line?: string; frame?: string }
    */
   function hasTwin(el: Element, words: string): boolean {
     return forOutput(() => {
-      const isFrame = el.tagName === 'IFRAME' || el.tagName === 'FRAME';
+      const isFrame = holdsPage(el);
       const name = ownName(el).toLowerCase();
       const unnamed = !name && !isFrame;
       if (unnamed && !classifyRisk(selfText(el)))
         return false;
       const href = el.getAttribute('href');
       const shown = clean(words, 160);
-      return deepAll(isFrame ? 'iframe,frame' : ACTIONABLE).some(other => other !== el && !other.contains(el) && !el.contains(other)
+      return deepAll(isFrame ? PAGE_HOLDERS : ACTIONABLE).some(other => other !== el && !other.contains(el) && !el.contains(other)
         // A label and its control are one thing.
         && (other as HTMLLabelElement).control !== el && (el as HTMLLabelElement).control !== other
         && !!visibleRect(other) && ownName(other).toLowerCase() === name
@@ -1642,38 +1651,45 @@ interface Item { depth: number; line?: string; frame?: string }
     });
   }
 
-  const DIALOG = 'dialog,[role=dialog],[role=alertdialog],[aria-modal=true]';
-  const DISMISS = /^(cancel|close|dismiss|back|no|[×✕x]|annuller|luk|nej|tilbage|cancelar|cerrar)$/i;
+  // A role is a list of words in any case, and a popover acts as a dialog too.
+  const DIALOG = 'dialog,[role~=dialog i],[role~=alertdialog i],[aria-modal=true i],[popover]';
+  // Not "no": answering a question with it is an action too.
+  const DISMISS = /^(cancel|close|dismiss|back|[×✕x]|annuller|luk|tilbage|cancelar|cerrar)$/i;
 
-  /** Far more than any real dialog says: it is judged whole. */
+  /** Far more than any real dialog says: it is judged whole, or the owner is asked. */
   const ALL_WORDS = 200_000;
+  const DIALOG_NODES = 5000;
+  const DIALOG_MS = 1500;
+  interface Budget { nodes: number; until: number; over: boolean }
 
   /**
    * What the dialog around a control says, for judging the control: "Yes" means what was asked.
    * Not for a field to type in, nor for a button that only closes it, unless the dialog uses that
-   * same word. `submits`: Enter in this field acts, so the dialog counts there too.
+   * same word. `submits`: Enter in this field acts, so the dialog counts there too. `vast`: there
+   * was too much to read through.
    */
-  function dialogWords(el: Element, submits = false): string | undefined {
+  function dialogWords(el: Element, submits = false): { dialog?: string; vast?: boolean } {
     const name = forOutput(() => ownName(el)).replace(/[\p{Cf}]/gu, '');
     if (!submits && isTypingField(el))
-      return undefined;
+      return {};
+    const budget: Budget = { nodes: DIALOG_NODES, until: performance.now() + DIALOG_MS, over: false };
     const said: string[] = [];
     for (let node: Node | null = up(el); node; node = up(node)) {
       if (!(node instanceof Element) || !node.matches(DIALOG))
         continue;
-      said.push(node.getAttribute('aria-label') ?? '');
+      said.push(node.getAttribute('aria-label') ?? '', node.getAttribute('aria-description') ?? '');
       const root = node.getRootNode() as Document | ShadowRoot;
       for (const id of `${node.getAttribute('aria-labelledby') ?? ''} ${node.getAttribute('aria-describedby') ?? ''}`.split(/\s+/)) {
         const told = id ? root.getElementById?.(id) ?? document.getElementById(id) : null;
         if (told)
-          said.push(told.getAttribute('aria-label') ?? '', itemDescription(told, el, undefined, ALL_WORDS));
+          said.push(told.getAttribute('aria-label') ?? '', itemDescription(told, el, undefined, ALL_WORDS, budget));
       }
-      said.push(nameOf(node, 'dialog'), itemDescription(node, el, undefined, ALL_WORDS));
+      said.push(nameOf(node, 'dialog'), itemDescription(node, el, undefined, ALL_WORDS, budget));
     }
     const words = clean(said.join(' '), ALL_WORDS);
-    if (!submits && DISMISS.test(name) && !new RegExp(`(?<!\\p{L})${name}(?!\\p{L})`, 'iu').test(words))
-      return undefined;
-    return words || undefined;
+    if (!budget.over && !submits && DISMISS.test(name) && !new RegExp(`(?<!\\p{L})${name}(?!\\p{L})`, 'iu').test(words))
+      return {};
+    return { dialog: words || undefined, vast: budget.over || undefined };
   }
 
   /**
@@ -1684,18 +1700,21 @@ interface Item { depth: number; line?: string; frame?: string }
     const found: Element | null = ref ? elFor(ref) : deepElementFromPoint(x ?? 0, y ?? 0);
     if (!found)
       return { text: '', role: '' };
-    // A point inside an iframe: the background asks the child frame what is under the point.
-    if (!ref && (found.tagName === 'IFRAME' || found.tagName === 'FRAME')) {
+    // A point inside a frame: the background asks the child frame what is under the point.
+    const inner = !ref && holdsPage(found) ? (() => {
       const box = frameBox(found);
+      return { token: tokenFor(found), x: ((x ?? 0) - box.x) / box.sx, y: ((y ?? 0) - box.y) / box.sy };
+    })() : undefined;
+    if (inner && !mayBePlain(found)) {
       return {
         text: [found.getAttribute('title') ?? '', found.getAttribute('name') ?? '', found.id].join(' ').trim(),
         role: 'iframe',
         context: itemWords(found),
-        dialog: dialogWords(found),
+        ...dialogWords(found),
         facts: factsOf(found, itemOf(found).item),
         unclear: hasTwin(found, itemWords(found)),
         key: keyOf(found),
-        frame: { token: tokenFor(found), x: ((x ?? 0) - box.x) / box.sx, y: ((y ?? 0) - box.y) / box.sy },
+        frame: inner,
       };
     }
     const el = actionable(found);
@@ -1705,16 +1724,18 @@ interface Item { depth: number; line?: string; frame?: string }
     const control = el.tagName === 'LABEL' ? (el as HTMLLabelElement).control : null;
     const text = [selfText(el), control ? selfText(control) : ''].filter(Boolean).join(' ').trim();
     const { item, words } = itemOf(el);
-    const dialog = dialogWords(el);
+    const around = dialogWords(el);
     return {
+      // An <object> or <embed> that turns out to hold a page is followed into like a frame.
+      frame: inner && { ...inner, optional: true, key: keyOf(found) },
       text,
       role: control ? roleOf(control) : role,
       context: words,
-      dialog,
+      ...around,
       name: plainName(control ?? el),
       ...about(el),
       facts: factsOf(control ?? el, item),
-      unclear: (check || window !== window.top || !!classifyRisk(text) || !!classifyRisk(dialog ?? '')) && hasTwin(el, words),
+      unclear: (check || window !== window.top || !!classifyRisk(text) || !!classifyDialog(around.dialog ?? '') || !!around.vast) && hasTwin(el, words),
       key: keyOf(el),
       sensitive: isSensitiveField(found) || isSensitiveField(el) || isSensitiveField(control),
       form: form ? clean([form.getAttribute('action'), form.id, form.getAttribute('name'), form.getAttribute('aria-label')].filter(Boolean).join(' '), 120) : undefined,
@@ -1723,7 +1744,7 @@ interface Item { depth: number; line?: string; frame?: string }
 
   /** The focused element's frame, when focus is inside one. */
   function focusedFrame(el: Element): Target | undefined {
-    if (el.tagName !== 'IFRAME' && el.tagName !== 'FRAME')
+    if (!holdsPage(el) || mayBePlain(el))
       return undefined;
     return { text: [el.getAttribute('title') ?? '', el.getAttribute('name') ?? ''].join(' ').trim(), role: 'iframe', frame: { token: tokenFor(el), x: 0, y: 0 } };
   }
@@ -1736,7 +1757,7 @@ interface Item { depth: number; line?: string; frame?: string }
     const el = deepActiveElement();
     if (!el || el === document.body || el === document.documentElement)
       return { text: '', role: '' };
-    const r = focusedFrame(el) ?? judge(el);
+    const r = focusedFrame(el) ?? { ...judge(el), ...(holdsPage(el) ? { frame: { token: tokenFor(el), x: 0, y: 0, optional: true } } : {}) };
     return { ...r, key: `${keyOf(el)}>${r.key ?? ''}` };
   }
 
@@ -1831,7 +1852,7 @@ interface Item { depth: number; line?: string; frame?: string }
         const t = target(refFor(submit), undefined, undefined, true);
         return { ...t, text: `${t.text} ${formText}`.trim(), role: t.role || 'button', context: t.context || itemWords(el), ...(t.context ? {} : about(el)) };
       }
-      return { text: formText, name: clean(form.getAttribute('aria-label'), 80) || 'this form', role: 'form', context: itemWords(el), dialog: dialogWords(el, true), ...about(el), facts: factsOf(el, itemOf(el).item) };
+      return { text: formText, name: clean(form.getAttribute('aria-label'), 80) || 'this form', role: 'form', context: itemWords(el), ...dialogWords(el, true), ...about(el), facts: factsOf(el, itemOf(el).item) };
     }
     if (el.tagName === 'TEXTAREA' || (el as HTMLElement).isContentEditable) {
       // A message box: Enter usually sends. With no Send button in sight, describe the box itself,
@@ -1865,7 +1886,7 @@ interface Item { depth: number; line?: string; frame?: string }
 
   /** A text box with no button next to it. In a chat ("Message #general", "Write a reply") Enter sends. */
   function messageBox(el: Element): Target {
-    return { ...messageBoxLabel(el), context: itemWords(el), dialog: dialogWords(el, true), ...about(el), facts: factsOf(el, itemOf(el).item) };
+    return { ...messageBoxLabel(el), context: itemWords(el), ...dialogWords(el, true), ...about(el), facts: factsOf(el, itemOf(el).item) };
   }
 
   function messageBoxLabel(el: Element): { text: string; role: string } {
@@ -1899,10 +1920,10 @@ interface Item { depth: number; line?: string; frame?: string }
   // ── sensitive fields (class 3) ──
 
   /** Whether the focused element is a password, card or code field; an iframe is asked separately. */
-  function sensitiveFocus(): { sensitive: boolean; frame?: { token: string } } {
+  function sensitiveFocus(): { sensitive: boolean; frame?: { token: string; optional?: boolean } } {
     const el = deepActiveElement();
-    if (el && (el.tagName === 'IFRAME' || el.tagName === 'FRAME'))
-      return { sensitive: false, frame: { token: tokenFor(el) } };
+    if (el && holdsPage(el))
+      return { sensitive: false, frame: { token: tokenFor(el), optional: mayBePlain(el) } };
     return { sensitive: isSensitiveField(el) };
   }
 
@@ -1949,8 +1970,10 @@ interface Item { depth: number; line?: string; frame?: string }
   /** Whether the element at a point is still the one the gate's read named ('' for none there). */
   function stillAt(x: number, y: number, key: string): boolean {
     const found = deepElementFromPoint(x, y);
-    // As target() names it: an <iframe> itself, otherwise the control around the hit element.
-    return (!found ? '' : keyOf(found.tagName === 'IFRAME' || found.tagName === 'FRAME' ? found : actionable(found))) === key;
+    // As target() names it: a frame itself, otherwise the control around the hit element.
+    if (!found)
+      return key === '';
+    return holdsPage(found) && keyOf(found) === key || keyOf(actionable(found)) === key;
   }
 
   /** Whether the focus is still where the gate's read found it ('' for nowhere). */

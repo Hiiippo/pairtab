@@ -3,12 +3,12 @@
 // drop, submit or send is judged by these directly before it is dispatched.
 
 import type { Hop } from './delivery';
-import { callFrame, childFrames, parseRef } from './page';
+import { callFrame, childOf, parseRef } from './page';
 import type { RiskTarget } from './policy';
 import { classifyRisk } from './risk';
 import { ToolError } from './util';
 
-type Read = RiskTarget & { frame?: { token: string; x: number; y: number } };
+type Read = RiskTarget & { frame?: { token: string; x: number; y: number; key?: string; optional?: boolean } };
 
 /** Follows a point or the focus down through iframes to the element that will get the input. */
 async function followFrames(tabId: number, method: 'target' | 'enterTarget' | 'spaceTarget' | 'arrowTarget' | 'choiceTarget', point?: { x: number; y: number }, key?: string): Promise<RiskTarget> {
@@ -25,16 +25,21 @@ async function followFrames(tabId: number, method: 'target' | 'enterTarget' | 's
   const fields: string[] = [];
   let twinFrame = false;
   const route: Hop[] = point ? [{ frameId: 0, ...point }] : [];
+  let vast = false;
   for (let depth = 0; r.frame; depth++) {
+    const child = depth < 4 ? await childOf(tabId, frameId, r.frame) : undefined;
+    // Holds no page: the element itself is what gets the input.
+    if (child === null)
+      break;
+    vast ||= !!r.vast;
     outer.push(r.text);
     contexts.push(r.context ?? '');
     insides.push(r.inside ?? r.context ?? '');
     dialogs.push(r.dialog ?? '');
     fields.push(r.fields ?? '');
-    keys.push(`${frameId}:${r.key}`);
+    keys.push(`${frameId}:${r.frame.key ?? r.key}`);
     facts.push(r.facts ?? '');
     twinFrame ||= !!r.unclear;
-    const child = depth < 4 ? (await childFrames(tabId, frameId)).get(r.frame.token) : undefined;
     if (child === undefined)
       return { text: outer.join(' ').trim(), role: 'iframe', unreadable: true, key: keys.join('|') };
     frameId = child;
@@ -53,7 +58,7 @@ async function followFrames(tabId: number, method: 'target' | 'enterTarget' | 's
   // The iframe's own title ("Secure payment input frame") counts too.
   const shown = { name: r.name, inside: [r.inside ?? r.context, ...insides].filter(Boolean).join(' · '), fields: [r.fields, ...fields].filter(Boolean).join(' · ') || undefined };
   const dialog = [r.dialog, ...dialogs].filter(Boolean).join(' · ') || undefined;
-  return { ...shown, dialog, frameId, text: [...outer, r.text].join(' ').trim(), role: r.role, context: [r.context, ...contexts].filter(Boolean).join(' · '), facts: facts.join('|'), unclear, sensitive: r.sensitive, key: keys.join('|'), route: point ? route : undefined, focus: point ? undefined : held };
+  return { ...shown, dialog, vast: vast || !!r.vast, frameId, text: [...outer, r.text].join(' ').trim(), role: r.role, context: [r.context, ...contexts].filter(Boolean).join(' · '), facts: facts.join('|'), unclear, sensitive: r.sensitive, key: keys.join('|'), route: point ? route : undefined, focus: point ? undefined : held };
 }
 
 /** Directly before a judged key goes down: the focus is where the gate read it, in every frame. */
@@ -69,7 +74,7 @@ async function orUnreadable(read: () => Promise<RiskTarget>): Promise<RiskTarget
   try {
     return await read();
   } catch (error: any) {
-    if (error?.code === 'not_owned' || error?.code === 'restricted' || error?.code === 'blocked_frame')
+    if (error?.code === 'not_owned' || error?.code === 'restricted' || error?.code === 'blocked_frame' || error?.code === 'site_not_allowed')
       throw error;
     return { text: '', role: '', unreadable: true };
   }
@@ -87,7 +92,7 @@ export function pointTarget(tabId: number, point: { x: number; y: number }, ref?
     // What is known about the ref's own element stays: it may be the only sensitive one of the two.
     // The card names the one that is the reason for asking.
     const name = !classifyRisk(hit.text) && classifyRisk(own.text) ? own.name : hit.name ?? own.name;
-    return { ...out, name, dialog: hit.dialog ?? own.dialog, frameId: hit.frameId ?? parsed.frameId, facts: `${hit.facts ?? ''}+${own.facts ?? ''}`, unclear: !!hit.unclear || !!own.unclear && !!classifyRisk(own.text) };
+    return { ...out, name, dialog: hit.dialog ?? own.dialog, vast: !!hit.vast || !!own.vast, frameId: hit.frameId ?? parsed.frameId, facts: `${hit.facts ?? ''}+${own.facts ?? ''}`, unclear: !!hit.unclear || !!own.unclear && !!classifyRisk(own.text) };
   });
 }
 

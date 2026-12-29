@@ -1,6 +1,6 @@
 // Keeps agents out of password, card and code fields, in every frame, before and during typing.
 
-import { callFrame, childFrames, ensureAgent, frames } from './page';
+import { callFrame, childOf, ensureAgent, frames } from './page';
 import { blockedFrameError, hasBlockedFrame, showsErrorPage } from './framerules';
 import { hostnameOf, ToolError } from './util';
 
@@ -17,10 +17,12 @@ export async function assertFocusAllowed(tabId: number): Promise<void> {
   let frameId = 0;
   for (let depth = 0; depth < 6; depth++) {
     // Throws for a blocked frame.
-    const r = await callFrame<{ frame?: { token: string } }>(tabId, frameId, 'sensitiveFocus');
+    const r = await callFrame<{ frame?: { token: string; optional?: boolean } }>(tabId, frameId, 'sensitiveFocus');
     if (!r.frame)
       return;
-    const child = (await childFrames(tabId, frameId)).get(r.frame.token);
+    const child = await childOf(tabId, frameId, r.frame);
+    if (child === null)
+      return;
     if (child === undefined)
       break;
     frameId = child;
@@ -33,12 +35,14 @@ export async function assertFocusSafe(tabId: number): Promise<void> {
   await ensureAgent(tabId).catch(() => {});
   let frameId = 0;
   for (let depth = 0; depth < 5; depth++) {
-    const r = await callFrame<{ sensitive: boolean; frame?: { token: string } }>(tabId, frameId, 'sensitiveFocus');
+    const r = await callFrame<{ sensitive: boolean; frame?: { token: string; optional?: boolean } }>(tabId, frameId, 'sensitiveFocus');
     if (r.sensitive)
       throw refused();
     if (!r.frame)
       return;
-    const child = (await childFrames(tabId, frameId)).get(r.frame.token);
+    const child = await childOf(tabId, frameId, r.frame);
+    if (child === null)
+      return;
     if (child === undefined)
       break;
     frameId = child;

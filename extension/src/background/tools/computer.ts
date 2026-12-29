@@ -1,7 +1,7 @@
 import type { Content } from '../../../../src/shared/protocol';
 import { debuggerFor } from '../cdp';
 import { fieldTarget, focusTarget, pointTarget, refuseTypeAhead, stillFocused } from '../gate';
-import { assertNoBlockedFrame, blockedFrameError, hasBlockedFrame } from '../framerules';
+import { blockedFrameError, hasBlockedFrame, pictureOfAllowed } from '../framerules';
 import { assertFocusAllowed, assertFocusSafe, refused, setTypingGuard } from '../guard';
 import { moveCursor, passClicks, showWorking } from '../indicator';
 import type { Hop } from '../delivery';
@@ -111,10 +111,8 @@ export const pointer: ToolFn = async (ctx, args) => {
 async function doScreenshot(ctx: Ctx, args: Record<string, any>) {
   const tabId = await useTab(ctx, args);
   const scale = args.scale !== undefined ? Math.min(1, Math.max(0.1, Number(args.scale))) : 1;
-  // A picture shows every frame. Looked at again afterwards, for one that arrived meanwhile.
-  await assertNoBlockedFrame(tabId);
-  const { shot, frame, image } = await screenshot(ctx.session, tabId, scale);
-  await assertNoBlockedFrame(tabId);
+  // A picture shows every frame. Looked at again afterwards, for what arrived meanwhile.
+  const { shot, frame, image } = await pictureOfAllowed(tabId, () => screenshot(ctx.session, tabId, scale));
   const note = scale < 1 ? ` The image is shown at ${image.width}x${image.height}; give coordinates in the full ${frame.width}x${frame.height} frame.` : '';
   const content: Content[] = [
     { type: 'image', data: image.data, mimeType: image.mimeType },
@@ -140,9 +138,7 @@ async function doZoom(ctx: Ctx, args: Record<string, any>) {
   // Render at up to 4x so small text gets real detail, then fit the image limits.
   const target = await frameFor(cw * 4, ch * 4);
   const clipScale = Math.min(4, Math.max(0.25, target.width / (cw * vp.dpr)));
-  await assertNoBlockedFrame(tabId);
-  const out = await capture(tabId, { clip: { x: a.x, y: a.y, width: cw, height: ch, scale: clipScale }, width: target.width, height: target.height, format: settings.screenshot.format });
-  await assertNoBlockedFrame(tabId);
+  const out = await pictureOfAllowed(tabId, () => capture(tabId, { clip: { x: a.x, y: a.y, width: cw, height: ch, scale: clipScale }, width: target.width, height: target.height, format: settings.screenshot.format }));
   const scale = args.scale !== undefined ? Math.min(1, Math.max(0.1, Number(args.scale))) : 1;
   const image = scale < 1 ? await resizeImage(out, Math.max(1, Math.round(out.width * scale)), Math.max(1, Math.round(out.height * scale))) : out;
   const shot = rememberShot(ctx.session, tabId, out);
