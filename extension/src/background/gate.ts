@@ -69,7 +69,7 @@ async function orUnreadable(read: () => Promise<RiskTarget>): Promise<RiskTarget
   try {
     return await read();
   } catch (error: any) {
-    if (error?.code === 'not_owned' || error?.code === 'restricted')
+    if (error?.code === 'not_owned' || error?.code === 'restricted' || error?.code === 'blocked_frame')
       throw error;
     return { text: '', role: '', unreadable: true };
   }

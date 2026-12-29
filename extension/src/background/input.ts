@@ -6,6 +6,7 @@ import { expectArrival, notConfirmed, spotFor, type Hop, type Spot } from './del
 import { frameSessions } from './page';
 import { EDITING_COMMANDS, keyForChar, lookupKey, MODIFIER_BITS, modifierKey, type KeyDef } from './keys';
 import { beforeInput } from './newtabs';
+import { blockedBy } from './policy';
 import { isRestrictedUrl, sleep, ToolError, withTimeout } from './util';
 
 const isMac = navigator.userAgent.includes('Mac OS X');
@@ -28,7 +29,7 @@ async function assertWebPage(tabId: number): Promise<void> {
 /** Runs a CDP input command, but returns early if a JavaScript dialog opens meanwhile. */
 async function guarded<T>(d: TabDebugger, run: () => Promise<T>): Promise<T | undefined> {
   if (d.dialog)
-    throw dialogError(d);
+    throw await dialogError(d);
   await assertWebPage(d.tabId);
   let off: () => void = () => {};
   const dialog = new Promise<'dialog'>(resolve => {
@@ -76,9 +77,11 @@ async function release(d: TabDebugger, spot: Spot, params: Record<string, unknow
   }
 }
 
-export function dialogError(d: TabDebugger): ToolError {
+export async function dialogError(d: TabDebugger): Promise<ToolError> {
   const info = d.dialog!;
-  return new ToolError(`A JavaScript ${info.type} dialog is open in this tab: "${info.message}". It blocks the page. Answer it with dialog (accept true or false) first.`, 'dialog_open');
+  // A dialog from a blocked frame keeps its words.
+  const words = await blockedBy(info.url ?? '') ? '' : `: "${info.message}"`;
+  return new ToolError(`A JavaScript ${info.type} dialog is open in this tab${words}. It blocks the page. Answer it with dialog (accept true or false) first.`, 'dialog_open');
 }
 
 export function parseModifiers(spec: unknown): number {
@@ -332,7 +335,7 @@ export async function typeText(tabId: number, text: string, beforeEach?: (previo
     await beforeEach?.(previous, ch);
     previous = ch;
     if (d.dialog)
-      throw dialogError(d);
+      throw await dialogError(d);
     const key = ch.length === 1 ? keyForChar(ch) : undefined;
     if (!key) {
       await act(d, 'Input.insertText', { text: ch });

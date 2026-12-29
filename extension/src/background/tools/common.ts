@@ -57,7 +57,7 @@ export async function useTab(ctx: Ctx, args: Record<string, any>, options: {
   }
   const d = existingDebugger(tabId);
   if (!options.allowDialog && d?.dialog)
-    throw dialogError(d);
+    throw await dialogError(d);
   return tabId;
 }
 
@@ -95,10 +95,10 @@ export async function settleAfterAction(session: Session, tabId: number, beforeU
   return '';
 }
 
-/** What a dialog says, unless it belongs to a site the agent may not read. */
-export async function dialogWords(session: Session, tabId: number, message: string | undefined): Promise<string> {
+/** What a dialog says, unless it belongs to a page or frame the agent may not read. */
+export async function dialogWords(session: Session, tabId: number, dialog: { message: string; url?: string } | undefined): Promise<string> {
   const url = (await chrome.tabs.get(tabId).catch(() => undefined))?.url ?? '';
-  return await blockedBy(url) || await unapproved(session, url) ? '' : `: \"${message ?? ''}\"`;
+  return await blockedBy(url) || await blockedBy(dialog?.url ?? '') || await unapproved(session, url) ? '' : `: \"${dialog?.message ?? ''}\"`;
 }
 
 /**

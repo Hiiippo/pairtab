@@ -1,4 +1,5 @@
 import { debuggerFor, existingDebugger, formatRemoteObject, type TabDebugger } from '../cdp';
+import { assertNoBlockedFrame } from '../framerules';
 import { pageHasSensitiveField } from '../guard';
 import { beforeInput } from '../newtabs';
 import { blockedBy, unapproved } from '../policy';
@@ -89,13 +90,15 @@ export const javascriptTool: ToolFn = async (ctx, args) => {
   const host = hostnameOf((await chrome.tabs.get(tabId)).url);
   if (!isDevHost(host, settings.devSites))
     throw new ToolError(`JavaScript only runs on localhost and on development sites the owner listed, not on ${host || 'this page'}. Use read, find, click and type instead.`, 'js_not_allowed');
-  if (await pageHasSensitiveField(tabId))
-    throw new ToolError('This page has a password, card or security-code field, so JavaScript is not run on it. Use read, find and click, and ask the owner to sign in.', 'sensitive_field');
   ctx.audit.cls = 1;
   const d = debuggerFor(tabId);
   // The script is bound to one document, and that document is the one judged here: if the tab has
   // gone elsewhere by the time the script is sent, it does not run at all.
   const page = await checkedDocument(ctx, d, settings.devSites);
+  // Looked at after binding, so a page arrived at meanwhile is the one looked at.
+  await assertNoBlockedFrame(tabId);
+  if (await pageHasSensitiveField(tabId))
+    throw new ToolError('This page has a password, card or security-code field, so JavaScript is not run on it. Use read, find and click, and ask the owner to sign in.', 'sensitive_field');
   let off: () => void = () => {};
   const dialog = new Promise<'dialog'>(resolve => {
     off = d.onEvent(m => {
@@ -167,7 +170,14 @@ export const readConsole: ToolFn = async (ctx, args) => {
   await d.ensureAttached().catch(() => {});
   // Plain words, not a regular expression: one that backtracks would stall the whole extension.
   const pattern = args.pattern ? String(args.pattern).toLowerCase() : '';
-  let entries = d.console.filter(e => (!args.onlyErrors || e.level === 'error' || e.level === 'exception') && (!pattern || e.text.toLowerCase().includes(pattern) || e.level.includes(pattern)));
+  // Frames speak into the same console, and what a blocked one said stays unread.
+  await assertNoBlockedFrame(tabId);
+  const hidden = new Set<object>();
+  for (const e of d.console) {
+    if (e.source && await blockedBy(e.source.replace(/(:\d+)+$/, '')))
+      hidden.add(e);
+  }
+  let entries = d.console.filter(e => !hidden.has(e) && (!args.onlyErrors || e.level === 'error' || e.level === 'exception') && (!pattern || e.text.toLowerCase().includes(pattern) || e.level.includes(pattern)));
   const limit = Math.max(1, Number(args.limit ?? 100));
   entries = entries.slice(-limit);
   if (args.clear) {

@@ -2,6 +2,8 @@
 // in each frame of an owned tab. It is injected on demand, only into the session's own tabs.
 
 import { debuggerFor, tabIsOwned, type OwnContext } from './cdp';
+import { blockedFrameError, checkFrame } from './framerules';
+import { blockedBy } from './policy';
 import { sleep, ToolError, withTimeout } from './util';
 
 const AGENT_FILE = 'content/page-agent.js';
@@ -53,12 +55,15 @@ export function forgetTab(tabId: number): void {
 export async function callFrame<T = any>(tabId: number, frameId: number, method: string, ...args: unknown[]): Promise<T> {
   if (!tabIsOwned(tabId))
     throw new ToolError(`Tab ${tabId} is no longer in this session (the user may have taken it back). Call tabs_list.`, 'not_owned');
+  // These read and send nothing: they tell a frame its id, name its <iframe>s and hold typing back.
+  const exempt = method === 'ping' || method === 'guard' || method === 'tokenFor';
   for (let attempt = 0; attempt < 2; attempt++) {
     let results: chrome.scripting.InjectionResult<any>[];
+    const documentId = exempt ? undefined : await checkFrame(tabId, frameId);
     try {
       // A page stuck in a loop never answers; give up so the session's later calls can run.
       results = await withTimeout(chrome.scripting.executeScript({
-        target: { tabId, frameIds: [frameId] },
+        target: documentId ? { tabId, documentIds: [documentId] } : { tabId, frameIds: [frameId] },
         func: agentCall,
         args: [method, args, frameId === 0 ? refCounters.get(tabId) ?? 0 : 0, frameId],
         injectImmediately: true,
@@ -67,7 +72,7 @@ export async function callFrame<T = any>(tabId: number, frameId: number, method:
       if (error instanceof ToolError)
         throw error;
       const message = String(error?.message ?? error);
-      if (message.includes('No frame with id') || message.includes('Frame with ID'))
+      if (message.includes('No frame with id') || message.includes('Frame with ID') || message.includes('No document with'))
         throw new ToolError('That frame is gone (the page changed). Read the page again to get fresh refs.', 'stale_ref');
       if (message.includes('Cannot access') || message.includes('cannot be scripted'))
         throw new ToolError(`This page cannot be read by extensions (${message}). Navigate to a normal web page.`, 'restricted');
@@ -78,6 +83,9 @@ export async function callFrame<T = any>(tabId: number, frameId: number, method:
       await ensureAgent(tabId, [frameId]);
       continue;
     }
+    // The address can change without a new document; what came from a blocked one is dropped.
+    if (documentId && await blockedBy(String(wrapped?.__u ?? '')))
+      throw blockedFrameError();
     if (frameId === 0 && typeof wrapped?.__c === 'number')
       refCounters.set(tabId, Math.max(refCounters.get(tabId) ?? 0, wrapped.__c));
     const value = wrapped?.__v;
@@ -95,7 +103,7 @@ function agentCall(method: string, args: unknown[], minCounter: number, frameId:
     return { __missing: true };
   agent.bump(minCounter);
   agent.frame?.(frameId);
-  const wrap = (v: unknown) => ({ __v: v, __c: agent.counter });
+  const wrap = (v: unknown) => ({ __v: v, __c: agent.counter, __u: location.href });
   try {
     const value = agent.call(method, args);
     if (value && typeof value.then === 'function')

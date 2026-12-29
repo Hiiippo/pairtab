@@ -1,7 +1,8 @@
 import type { Content } from '../../../../src/shared/protocol';
 import { debuggerFor } from '../cdp';
 import { fieldTarget, focusTarget, pointTarget, refuseTypeAhead, stillFocused } from '../gate';
-import { assertFocusSafe, refused, setTypingGuard } from '../guard';
+import { assertNoBlockedFrame, blockedFrameError, hasBlockedFrame } from '../framerules';
+import { assertFocusAllowed, assertFocusSafe, refused, setTypingGuard } from '../guard';
 import { moveCursor, passClicks, showWorking } from '../indicator';
 import type { Hop } from '../delivery';
 import { click, drag, hover, parseModifiers, pressChord, resolveChord, typeText, wheel } from '../input';
@@ -110,7 +111,10 @@ export const pointer: ToolFn = async (ctx, args) => {
 async function doScreenshot(ctx: Ctx, args: Record<string, any>) {
   const tabId = await useTab(ctx, args);
   const scale = args.scale !== undefined ? Math.min(1, Math.max(0.1, Number(args.scale))) : 1;
+  // A picture shows every frame. Looked at again afterwards, for one that arrived meanwhile.
+  await assertNoBlockedFrame(tabId);
   const { shot, frame, image } = await screenshot(ctx.session, tabId, scale);
+  await assertNoBlockedFrame(tabId);
   const note = scale < 1 ? ` The image is shown at ${image.width}x${image.height}; give coordinates in the full ${frame.width}x${frame.height} frame.` : '';
   const content: Content[] = [
     { type: 'image', data: image.data, mimeType: image.mimeType },
@@ -136,7 +140,9 @@ async function doZoom(ctx: Ctx, args: Record<string, any>) {
   // Render at up to 4x so small text gets real detail, then fit the image limits.
   const target = await frameFor(cw * 4, ch * 4);
   const clipScale = Math.min(4, Math.max(0.25, target.width / (cw * vp.dpr)));
+  await assertNoBlockedFrame(tabId);
   const out = await capture(tabId, { clip: { x: a.x, y: a.y, width: cw, height: ch, scale: clipScale }, width: target.width, height: target.height, format: settings.screenshot.format });
+  await assertNoBlockedFrame(tabId);
   const scale = args.scale !== undefined ? Math.min(1, Math.max(0.1, Number(args.scale))) : 1;
   const image = scale < 1 ? await resizeImage(out, Math.max(1, Math.round(out.width * scale)), Math.max(1, Math.round(out.height * scale))) : out;
   const shot = rememberShot(ctx.session, tabId, out);
@@ -187,7 +193,7 @@ async function doClick(ctx: Ctx, args: Record<string, any>, action: string) {
     notes.push(`Note: ${point.covered} was on top of the element, so it may have received the click instead.`);
   const d = debuggerFor(tabId);
   if (r.dialog || d.dialog)
-    notes.push(`A JavaScript ${d.dialog?.type ?? ''} dialog opened${await dialogWords(ctx.session, tabId, d.dialog?.message)}. Answer it with dialog.`);
+    notes.push(`A JavaScript ${d.dialog?.type ?? ''} dialog opened${await dialogWords(ctx.session, tabId, d.dialog)}. Answer it with dialog.`);
   else
     notes.push((await settleAfterAction(ctx.session, tabId, before)).trim());
   const verb = { left_click: 'Clicked', right_click: 'Right-clicked', double_click: 'Double-clicked', triple_click: 'Triple-clicked' }[action];
@@ -371,6 +377,8 @@ async function doType(ctx: Ctx, args: Record<string, any>) {
       // A letter or space in a focused list picks a choice by itself.
       if (next !== '\n' && next !== '\r' && next !== '\t')
         await refuseTypeAhead(tabId);
+      else
+        await assertFocusAllowed(tabId);
       // A line break presses Enter and a space presses a focused button, so each one is judged by
       // what has the focus right now.
       if (next === '\n' || next === '\r')
@@ -411,7 +419,10 @@ async function doKey(ctx: Ctx, args: Record<string, any>) {
         // Judged by the key it is, not by how it is spelled ("period", "command+v").
         const { def, mods } = resolveChord(chord);
         const { key } = def;
+        // Before the modifiers go down, and again directly before the key.
+        await assertFocusAllowed(tabId);
         await pressChord(tabId, chord, async () => {
+          await assertFocusAllowed(tabId);
           // In a password, card or code field only Tab and Escape.
           if (key !== 'Tab' && key !== 'Escape')
             await assertFocusSafe(tabId);
@@ -437,7 +448,7 @@ async function doKey(ctx: Ctx, args: Record<string, any>) {
   if (blocked)
     throw refused();
   const d = debuggerFor(tabId);
-  const after = d.dialog ? ` A JavaScript ${d.dialog.type} dialog opened${await dialogWords(ctx.session, tabId, d.dialog.message)}. Answer it with dialog.` : await settleAfterAction(ctx.session, tabId, before);
+  const after = d.dialog ? ` A JavaScript ${d.dialog.type} dialog opened${await dialogWords(ctx.session, tabId, d.dialog)}. Answer it with dialog.` : await settleAfterAction(ctx.session, tabId, before);
   return text(`Pressed ${keys}${repeat > 1 ? ` ${repeat} times` : ''}.${after}`);
 }
 
@@ -465,6 +476,9 @@ async function doScroll(ctx: Ctx, args: Record<string, any>) {
   for (let attempt = 1; ; attempt++) {
     void moveCursor(tabId, x, y);
     const point = element;
+    // The wheel turns whatever frame is under the point, so that is followed down first.
+    if (await hasBlockedFrame(tabId) && (await look(tabId, { x, y })).unreadable)
+      throw blockedFrameError();
     try {
       await wheel(tabId, x, y, dx, dy, point && (async () => {
         const { route } = await look(tabId, point);

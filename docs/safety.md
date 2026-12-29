@@ -23,7 +23,7 @@ These are enforced in the extension.
   sending, publishing, deleting or removing, account and permission changes; uploads; downloads; and pasting your
   clipboard with a paste key. There is no agent flag or setting to skip it. The check is made on the element that will
   receive the input, directly before the input, and again after you answer. A control in a dialog is also judged by
-  what the dialog says (not a Cancel or Close button). Unattended runs (cron, `-q`) never wait: they get "needs owner"
+  what the dialog says (a Cancel or Close button only when the dialog uses that same word). Unattended runs (cron, `-q`) never wait: they get "needs owner"
   and carry on.
 - **New sites are asked about** once per session. This is the default. In Settings you may choose "allow" for all
   sites: agents then use every site you are signed in to, except those you block, without asking first. Sensitive
@@ -38,14 +38,19 @@ These are enforced in the extension.
 - **Never:** typing into password, payment card, security-code or one-time-code fields it recognises; browser and
   extension pages and local files; sites you block in Settings. **There is no built-in block list.**
 - **Blocked sites:** agent tabs cannot open them, and every request those tabs make to a blocked domain is refused
-  (also pictures, scripts and fetches from other pages). A rule for a path (`https://site/admin`) holds for other
-  spellings of the address when the agent opens or reads it; the request itself is only refused when the address is
-  written plainly, so block the whole domain if nothing may be sent there.
+  (also pictures, scripts and fetches from other pages).
+- **Rules for a path** (`https://site/admin`): the tab's address and every frame's are checked before anything is read
+  from it or sent to it. While a tab shows a blocked frame there are also no screenshots, console messages or scripts
+  there. The request itself is only refused when the address is written plainly. Other spellings are matched as most
+  servers read them, but **servers differ**: some read spellings as the same page that are not matched here. A rule
+  holds for the scheme written in it only: one for `https://` does not cover `http://`. **If it matters, block the
+  whole domain.**
 - **Sign in yourself:** when an agent asks (`sign_in`) or tries to type into such a field, you get a request. Until you
   press Continue or Skip, that tab (and any popup it opens) has no debugger and no page script of ours: no reading,
   screenshots, console or network capture, scripts or input. Other tabs on the same site are not held.
-- **JavaScript** only on localhost and development sites you list, never on a page with such a field, and only in the
-  document that was checked: if the tab has gone elsewhere, the script does not run.
+- **JavaScript** only on localhost and development sites you list, never while a frame in the tab has such a field, and
+  only in the document that was checked: if the tab has gone elsewhere, the script does not run. This is a check of
+  what is there when the script starts, not a wall around passwords (see below).
 - **Your tabs** are off limits, except the one whose panel you have open. Drag one into an agent's group to share it;
   drag it out to take it back.
 - **Stop:** on the page, in the side panel, Alt+Shift+K, or Cancel on Chrome's debugging bar. It stops every
@@ -76,6 +81,10 @@ These are enforced in the extension.
   question, and read your clipboard if you have allowed that site to. Requests made by a site's service or shared
   worker, and WebRTC connections, are not covered by block rules. To turn scripts off for a site, take it off the list;
   localhost is always on it.
+- **What a script can still read.** A page shares access with the rest of its own site. A script on a development site
+  can load another page of that site itself, in a frame or with a request, and read it: **passwords filled in anywhere
+  on that site**, and paths you have blocked, included. It can also read the site's cookies (those not hidden from
+  scripts) and stored data. List a site for JavaScript only if the agent may see all of it.
 - **Clipboard.** Paste keys are asked about each time. A page or a script that you have allowed to read the clipboard
   can do so without them, and an agent's copy or cut replaces what is on your clipboard without asking.
 - A page can remove or hide the frame and **Stop** on it. You are told when it removes them. Stop in the side panel,

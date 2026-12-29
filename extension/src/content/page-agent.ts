@@ -1431,10 +1431,10 @@ interface Item { depth: number; line?: string; frame?: string }
    * What tells an item apart for a person, the control and other buttons aside: its words, and the
    * names of its pictures and the values of its fields.
    */
-  function itemDescription(item: Element, except: Element, fields?: string[]): string {
+  function itemDescription(item: Element, except: Element, fields?: string[], limit = 1000): string {
     let t = '';
     const walk = (node: Node) => {
-      if (t.length > 1000)
+      if (t.length > limit)
         return;
       if (node.nodeType === Node.TEXT_NODE) {
         if (showsText(node.parentElement))
@@ -1489,7 +1489,7 @@ interface Item { depth: number; line?: string; frame?: string }
         t += ' ';
     };
     walk(item);
-    return clean(t, 1000);
+    return clean(t, limit);
   }
 
   const ownName = (el: Element) => (nameOf(el, roleOf(el)) || textOf(el, 80)).trim();
@@ -1645,21 +1645,35 @@ interface Item { depth: number; line?: string; frame?: string }
   const DIALOG = 'dialog,[role=dialog],[role=alertdialog],[aria-modal=true]';
   const DISMISS = /^(cancel|close|dismiss|back|no|[×✕x]|annuller|luk|nej|tilbage|cancelar|cerrar)$/i;
 
+  /** Far more than any real dialog says: it is judged whole. */
+  const ALL_WORDS = 200_000;
+
   /**
    * What the dialog around a control says, for judging the control: "Yes" means what was asked.
-   * Not for a button that only closes it, a field to type in, or a long stretch of plain text.
-   * `submits`: Enter in this field acts, so the dialog counts there too.
+   * Not for a field to type in, nor for a button that only closes it, unless the dialog uses that
+   * same word. `submits`: Enter in this field acts, so the dialog counts there too.
    */
   function dialogWords(el: Element, submits = false): string | undefined {
     const name = forOutput(() => ownName(el)).replace(/[\p{Cf}]/gu, '');
-    if (!submits && (DISMISS.test(name) || isTypingField(el) || name.length > 60 && !el.matches(ACTIONABLE)))
+    if (!submits && isTypingField(el))
       return undefined;
     const said: string[] = [];
     for (let node: Node | null = up(el); node; node = up(node)) {
-      if (node instanceof Element && node.matches(DIALOG))
-        said.push(nameOf(node, 'dialog'), itemDescription(node, el));
+      if (!(node instanceof Element) || !node.matches(DIALOG))
+        continue;
+      said.push(node.getAttribute('aria-label') ?? '');
+      const root = node.getRootNode() as Document | ShadowRoot;
+      for (const id of `${node.getAttribute('aria-labelledby') ?? ''} ${node.getAttribute('aria-describedby') ?? ''}`.split(/\s+/)) {
+        const told = id ? root.getElementById?.(id) ?? document.getElementById(id) : null;
+        if (told)
+          said.push(told.getAttribute('aria-label') ?? '', itemDescription(told, el, undefined, ALL_WORDS));
+      }
+      said.push(nameOf(node, 'dialog'), itemDescription(node, el, undefined, ALL_WORDS));
     }
-    return clean(said.join(' '), 2000) || undefined;
+    const words = clean(said.join(' '), ALL_WORDS);
+    if (!submits && DISMISS.test(name) && !new RegExp(`(?<!\\p{L})${name}(?!\\p{L})`, 'iu').test(words))
+      return undefined;
+    return words || undefined;
   }
 
   /**

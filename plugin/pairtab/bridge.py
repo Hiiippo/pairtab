@@ -18,7 +18,7 @@ except ImportError:  # next to the installer, run as a script
     import ipc
     import osplat
 
-VERSION = "0.10.0"
+VERSION = "0.10.1"
 
 
 class BrowserUnavailable(RuntimeError):

@@ -4,6 +4,7 @@ import { blockedBy, checkRisk, checkSite } from '../policy';
 import { sessions, type Session } from '../sessions';
 import { assertNotHeld } from '../signin';
 import { hostnameOf, isRestrictedUrl, redactUrl, sleep, text, ToolError } from '../util';
+import { blockedFrameError } from '../framerules';
 import { dialogWords, normalizeUrl, shownTab, tabLine, useTab, waitForLoad, type ToolFn } from './common';
 
 async function sessionTabs(ctx: Parameters<ToolFn>[0]): Promise<chrome.tabs.Tab[]> {
@@ -117,7 +118,7 @@ export const navigate: ToolFn = async (ctx, args) => {
   const d = isRestrictedUrl(before.url) ? undefined : debuggerFor(tabId);
   if (d?.dialog && d.dialog.type !== 'beforeunload') {
     // A blocked site's dialog text is page content too.
-    const words = await dialogWords(ctx.session, tabId, d.dialog.message);
+    const words = await dialogWords(ctx.session, tabId, d.dialog);
     throw new ToolError(`A JavaScript ${d.dialog.type} dialog is open${words}. Answer it with dialog first.`, 'dialog_open');
   }
 
@@ -201,7 +202,7 @@ async function describeArrival(session: Session, tabId: number, beforeUrl: strin
     notes.push('The page is still loading.');
   const d = existingDebugger(tabId);
   if (d?.dialog)
-    notes.push(`A JavaScript ${d.dialog.type} dialog is open${await dialogWords(session, tabId, d.dialog.message)}. Answer it with dialog.`);
+    notes.push(`A JavaScript ${d.dialog.type} dialog is open${await dialogWords(session, tabId, d.dialog)}. Answer it with dialog.`);
   return text(`Tab ${tabId} is at ${address}${shown.title ? ` — "${shown.title}"` : ''}.${beforeUrl && hostnameOf(beforeUrl) !== hostnameOf(url) ? '' : ''}${notes.length ? ' ' + notes.join(' ') : ''}`, { tabId, url: address, title: shown.title });
 }
 
@@ -242,7 +243,9 @@ export const handleDialog: ToolFn = async (ctx, args) => {
   if (!d.dialog)
     return text('No JavaScript dialog is open in this tab.');
   const info = d.dialog;
-  const blocked = !!await blockedBy((await chrome.tabs.get(tabId)).url ?? '');
+  const blocked = !!await blockedBy((await chrome.tabs.get(tabId)).url ?? '') || !!await blockedBy(info.url ?? '');
+  if (args.accept && blocked)
+    throw blockedFrameError();
   // Accepting "Delete all files?" is the delete. Unapproved sites are asked about before that too.
   if (args.accept && info.type !== 'alert') {
     await checkRisk(ctx, async () => ({ text: d.dialog?.message ?? '', role: d.dialog?.type ?? '' }), 'accept the dialog');
@@ -250,7 +253,7 @@ export const handleDialog: ToolFn = async (ctx, args) => {
     if (d.dialog !== info)
       throw new ToolError('The dialog changed while waiting for approval, so nothing was done. Look at the page again.', 'stale_approval');
   }
-  const words = await dialogWords(ctx.session, tabId, info.message);
+  const words = await dialogWords(ctx.session, tabId, info);
   await d.send('Page.handleJavaScriptDialog', { accept: !!args.accept, promptText: typeof args.promptText === 'string' ? args.promptText : undefined });
   d.dialog = undefined;
   await sleep(100);
