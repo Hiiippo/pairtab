@@ -20,11 +20,15 @@ async function followFrames(tabId: number, method: 'target' | 'enterTarget' | 's
   const contexts: string[] = [];
   const keys: string[] = [];
   const facts: string[] = [];
+  const insides: string[] = [];
+  const fields: string[] = [];
   let twinFrame = false;
   const route: Hop[] = point ? [{ frameId: 0, ...point }] : [];
   for (let depth = 0; r.frame; depth++) {
     outer.push(r.text);
     contexts.push(r.context ?? '');
+    insides.push(r.inside ?? r.context ?? '');
+    fields.push(r.fields ?? '');
     keys.push(`${frameId}:${r.key}`);
     facts.push(r.facts ?? '');
     twinFrame ||= !!r.unclear;
@@ -45,7 +49,8 @@ async function followFrames(tabId: number, method: 'target' | 'enterTarget' | 's
   // Two frames that look alike matter only when nothing inside tells them apart either.
   const unclear = !!r.unclear || twinFrame && !r.context;
   // The iframe's own title ("Secure payment input frame") counts too.
-  return { text: [...outer, r.text].join(' ').trim(), role: r.role, context: [r.context, ...contexts].filter(Boolean).join(' · '), facts: facts.join('|'), unclear, sensitive: r.sensitive, key: keys.join('|'), route: point ? route : undefined, focus: point ? undefined : held };
+  const shown = { name: r.name, inside: [r.inside ?? r.context, ...insides].filter(Boolean).join(' · '), fields: [r.fields, ...fields].filter(Boolean).join(' · ') || undefined };
+  return { ...shown, text: [...outer, r.text].join(' ').trim(), role: r.role, context: [r.context, ...contexts].filter(Boolean).join(' · '), facts: facts.join('|'), unclear, sensitive: r.sensitive, key: keys.join('|'), route: point ? route : undefined, focus: point ? undefined : held };
 }
 
 /** Directly before a judged key goes down: the focus is where the gate read it, in every frame. */
@@ -77,7 +82,9 @@ export function pointTarget(tabId: number, point: { x: number; y: number }, ref?
     const own = await callFrame<RiskTarget>(tabId, parsed.frameId, 'target', parsed.ref);
     const out = hit.text.includes(own.text) ? hit : { ...hit, text: `${hit.text} ${own.text}`.trim(), role: hit.role || own.role };
     // What is known about the ref's own element stays: it may be the only sensitive one of the two.
-    return { ...out, facts: `${hit.facts ?? ''}+${own.facts ?? ''}`, unclear: !!hit.unclear || !!own.unclear && !!classifyRisk(own.text) };
+    // The card names the one that is the reason for asking.
+    const name = !classifyRisk(hit.text) && classifyRisk(own.text) ? own.name : hit.name ?? own.name;
+    return { ...out, name, facts: `${hit.facts ?? ''}+${own.facts ?? ''}`, unclear: !!hit.unclear || !!own.unclear && !!classifyRisk(own.text) };
   });
 }
 

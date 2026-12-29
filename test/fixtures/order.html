@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Team lunch</title></head>
+<body><main>
+  <h1>Friday team lunch</h1>
+  <form onsubmit="event.preventDefault(); document.getElementById('status').textContent = 'Order placed'">
+    <label>Your name <input aria-label="Your name" value="Office team"></label>
+    <label>Vegetable wraps <input aria-label="Vegetable wraps" value="6"></label>
+    <button id="btn-7" name="submit_order" data-testid="order-cta" value="x1">Place order</button>
+  </form>
+  <form onsubmit="event.preventDefault()">
+    <button id="delete-account">OK</button>
+  </form>
+  <div id="status"></div>
+</main></body></html>

@@ -1376,7 +1376,7 @@ interface Item { depth: number; line?: string; frame?: string }
   const documentId = Math.random().toString(36).slice(2);
   const keyOf = (el: Element) => `${documentId}:${refFor(el)}:${location.href}`;
 
-  interface Target { text: string; role: string; context?: string; facts?: string; unclear?: boolean; toggles?: boolean; key?: string; sensitive?: boolean; form?: string; frame?: { token: string; x: number; y: number } }
+  interface Target { text: string; name?: string; inside?: string; fields?: string; role: string; context?: string; facts?: string; unclear?: boolean; toggles?: boolean; key?: string; sensitive?: boolean; form?: string; frame?: { token: string; x: number; y: number } }
 
   const ITEM = 'tr,li,dialog,article,[role=row],[role=listitem],[role=article],[role=dialog],[role=alertdialog],[role=option],[role=treeitem],[class~=card]';
   const isButton = (e: Element) => e.matches('button,[role=button],input[type=button],input[type=submit],input[type=reset],input[type=image]');
@@ -1397,7 +1397,7 @@ interface Item { depth: number; line?: string; frame?: string }
    * What tells an item apart for a person, the control and other buttons aside: its words, and the
    * names of its pictures and the values of its fields.
    */
-  function itemDescription(item: Element, except: Element): string {
+  function itemDescription(item: Element, except: Element, fields?: string[]): string {
     let t = '';
     const walk = (node: Node) => {
       if (t.length > 1000)
@@ -1409,6 +1409,22 @@ interface Item { depth: number; line?: string; frame?: string }
       }
       if (!(node instanceof Element) || node === except || SKIP_TAGS.has(node.tagName) || node.hasAttribute(INDICATOR_ATTR) || isButton(node) || node !== item && leaveOut(node))
         return;
+      if (fields) {
+        // For the card only: a filled-in field and its label are listed apart from the words.
+        const control = node.tagName === 'LABEL' ? (node as HTMLLabelElement).control : null;
+        if (control && isValueField(control) && item.contains(control)) {
+          if (node.contains(control))
+            walk(control);
+          return;
+        }
+        if (isValueField(node)) {
+          const name = fieldName(node);
+          const value = clean(node instanceof HTMLSelectElement ? Array.from(node.selectedOptions).map(o => o.text).join(', ') : (node as HTMLInputElement).value, 60);
+          if (name || value)
+            fields.push(name ? `${name}: ${value || 'empty'}` : `“${value}”`);
+          return;
+        }
+      }
       const said = node.getAttribute('aria-label') || node.getAttribute('title') || '';
       const tag = node.tagName.toUpperCase();
       if (tag === 'IMG' || tag === 'SVG' || node.getAttribute('role') === 'img') {
@@ -1468,6 +1484,32 @@ interface Item { depth: number; line?: string; frame?: string }
   }
 
   const itemWords = (el: Element) => itemOf(el).words;
+
+  /** A field that holds typed or chosen words. Password, card and code fields are not read. */
+  const isValueField = (e: Element) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName) && !isSensitiveField(e)
+    && !['hidden', 'checkbox', 'radio', 'file', 'button', 'submit', 'reset', 'image'].includes((e as HTMLInputElement).type);
+
+  /** What a person calls a field: its visible label, else its accessible name. */
+  function fieldName(el: Element): string {
+    const labels = Array.from((el as HTMLInputElement).labels ?? []).map(l => textOf(l, 60, n => n === el)).join(' ').trim();
+    return clean(labels || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title'), 60);
+  }
+
+  /** The name the card calls a control by: what a person reads on it, no ids or other markup. */
+  const plainName = (el: Element) => forOutput(() => clean(isValueField(el) ? fieldName(el) : ownName(el), 80)) || undefined;
+
+  /**
+   * The surroundings as the card words them when there are fields in them: the other words, and the
+   * fields one by one. Only shown; what is judged and compared stays `context`.
+   */
+  function about(el: Element): { inside?: string; fields?: string } {
+    const { item } = itemOf(el);
+    if (!item)
+      return {};
+    const fields: string[] = [];
+    const inside = forOutput(() => itemDescription(item, el, fields));
+    return fields.length ? { inside, fields: clean(fields.join(' · '), 320) } : {};
+  }
 
   const MACHINE_ATTRS = /^(data-|aria-label$|title$|alt$|href$|src$|srcset$|action$|formaction$|value$|name$|style$)/;
 
@@ -1598,6 +1640,8 @@ interface Item { depth: number; line?: string; frame?: string }
       text,
       role: control ? roleOf(control) : role,
       context: words,
+      name: plainName(control ?? el),
+      ...about(el),
       facts: factsOf(control ?? el, item),
       unclear: (check || window !== window.top || !!classifyRisk(text)) && hasTwin(el, words),
       key: keyOf(el),
@@ -1633,8 +1677,10 @@ interface Item { depth: number; line?: string; frame?: string }
     const el = elFor(ref);
     const t = target(ref, undefined, undefined, true);
     if (el instanceof HTMLSelectElement) {
-      const chosen = pickOptions(el, value).filter(o => !!o).map(o => `${o!.text} ${o!.value}`);
-      return { ...t, text: `${t.text} ${clean(chosen.join(' '), 300)}`.trim(), toggles: true };
+      const options = pickOptions(el, value).filter(o => !!o);
+      const chosen = options.map(o => `${o!.text} ${o!.value}`);
+      const picked = options.map(o => o!.text).join(', ');
+      return { ...t, name: t.name && clean(`${t.name}: ${picked}`, 80), text: `${t.text} ${clean(chosen.join(' '), 300)}`.trim(), toggles: true };
     }
     return { ...t, toggles: el instanceof HTMLInputElement && ['checkbox', 'radio', 'button', 'submit', 'reset', 'image'].includes(el.type) };
   }
@@ -1660,7 +1706,7 @@ interface Item { depth: number; line?: string; frame?: string }
       // Page Up and Down jump by a list's height, so any option counts.
       const words = (next ? [next] : options).map(o => `${o.text} ${o.value}`).join(' ');
       const t = target(refFor(el), undefined, undefined, true);
-      return { ...t, text: `${t.text} ${clean(words, 300)}`.trim() };
+      return { ...t, name: t.name && clean(next ? `${t.name}: ${next.text}` : t.name, 80), text: `${t.text} ${clean(words, 300)}`.trim() };
     }
     return none;
   });
@@ -1712,9 +1758,9 @@ interface Item { depth: number; line?: string; frame?: string }
       const formText = clean([form.getAttribute('action'), form.id, form.getAttribute('name'), form.getAttribute('aria-label')].filter(Boolean).join(' '), 120);
       if (submit) {
         const t = target(refFor(submit), undefined, undefined, true);
-        return { ...t, text: `${t.text} ${formText}`.trim(), role: t.role || 'button', context: t.context || itemWords(el) };
+        return { ...t, text: `${t.text} ${formText}`.trim(), role: t.role || 'button', context: t.context || itemWords(el), ...(t.context ? {} : about(el)) };
       }
-      return { text: formText, role: 'form', context: itemWords(el), facts: factsOf(el, itemOf(el).item) };
+      return { text: formText, name: clean(form.getAttribute('aria-label'), 80) || 'this form', role: 'form', context: itemWords(el), ...about(el), facts: factsOf(el, itemOf(el).item) };
     }
     if (el.tagName === 'TEXTAREA' || (el as HTMLElement).isContentEditable) {
       // A message box: Enter usually sends. With no Send button in sight, describe the box itself,
@@ -1725,7 +1771,7 @@ interface Item { depth: number; line?: string; frame?: string }
     // Enter on a tick box inside a form submits the form.
     const submit = el.tagName === 'INPUT' && ['checkbox', 'radio'].includes(input.type) && input.form
       ? defaultButton(input.form) : undefined;
-    return submit ? { ...own, text: `${own.text} ${target(refFor(submit)).text}`, unclear: own.unclear || target(refFor(submit), undefined, undefined, true).unclear } : own;
+    return submit ? { ...own, name: classifyRisk(own.text) ? own.name : target(refFor(submit)).name ?? own.name, text: `${own.text} ${target(refFor(submit)).text}`, unclear: own.unclear || target(refFor(submit), undefined, undefined, true).unclear } : own;
   }
 
   /** The button Enter presses: the form's first submit or image button in page order, also outside it (form=). */
@@ -1748,7 +1794,7 @@ interface Item { depth: number; line?: string; frame?: string }
 
   /** A text box with no button next to it. In a chat ("Message #general", "Write a reply") Enter sends. */
   function messageBox(el: Element): Target {
-    return { ...messageBoxLabel(el), context: itemWords(el), facts: factsOf(el, itemOf(el).item) };
+    return { ...messageBoxLabel(el), context: itemWords(el), ...about(el), facts: factsOf(el, itemOf(el).item) };
   }
 
   function messageBoxLabel(el: Element): { text: string; role: string } {

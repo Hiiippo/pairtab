@@ -66,6 +66,12 @@ export interface RiskTarget {
   unreadable?: boolean;
   /** The row, list item, card or dialog around it: which item it acts on. */
   context?: string;
+  /** For the card's words only, never judged or compared: the name a person reads on it, */
+  name?: string;
+  /** the surroundings without their fields, when there are any, */
+  inside?: string;
+  /** and those fields, each with its label. */
+  fields?: string;
   /** A hash of what names that item to the page (pictures, fields, addresses). Only compared. */
   facts?: string;
   /** Another control would be described to the owner in the same words. */
@@ -108,19 +114,23 @@ export async function checkRisk(ctx: Ctx, readTarget: () => Promise<RiskTarget>,
   const identity = identityOf(target);
   if (!risk || approved?.has(identity))
     return target;
-  const label = (target.text || 'unknown element').slice(0, 80);
+  const label = (target.name || target.text || 'unknown element').slice(0, 80);
+  // Held for something the page says about it beyond its name, such as an id: say what that is.
+  const marked = target.name && !classifyRisk(target.name) ? risk.matched : '';
   ctx.audit.label = label;
   if (target.unclear)
     throw unclear(ctx, `“${label}” looks sensitive and cannot be told apart from another control with the same name.`);
   const tabId = ctx.effect?.tabId ?? ctx.session.currentTabId;
-  const around = target.context && target.context !== label ? target.context.slice(0, 160) : '';
+  const surroundings = target.inside ?? target.context;
+  const around = surroundings && surroundings !== label ? surroundings.slice(0, 160) : '';
   const urlNow = async () => tabId === undefined ? undefined : (await chrome.tabs.get(tabId).catch(() => undefined))?.url;
   const before = await urlNow();
   await approve(ctx, {
     kind: 'action',
     icon: ({ purchase: 'submit', money: 'card', send: 'send', delete: 'delete' } as const)[risk.kind as 'send'] ?? 'alert',
     title: `Allow ${ctx.session.title} to ${risk.verb}?`,
-    what: [`${what[0].toUpperCase()}${what.slice(1)} `, { b: `“${label}”` }, ...(around ? [' in ', { b: `“${around}”` }] : [])],
+    what: [`${what[0].toUpperCase()}${what.slice(1)} `, { b: `“${label}”` }, ...(marked ? [' (the page marks it ', { b: `“${marked}”` }, ')'] : []), ...(around ? [' in ', { b: `“${around}”` }] : [])],
+    fields: target.fields,
     where: await currentHost(ctx.session),
     log: risk.verb,
     tabId,

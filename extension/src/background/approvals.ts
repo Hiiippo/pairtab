@@ -32,6 +32,8 @@ export interface Ask {
   icon: IconName;
   title: string;
   what: Seg[];
+  /** What is filled in around the thing, one "label: value" after another. */
+  fields?: string;
   where: string;
   buttons: Button[];
   log: string;

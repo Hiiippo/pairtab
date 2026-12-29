@@ -20,10 +20,11 @@ export interface Card {
 /** [value, label]. */
 export type Button = [string, string];
 
-export function askCard(agent: string, ask: { icon: IconName; title: string; what: Seg[]; where: string }): Card {
+export function askCard(agent: string, ask: { icon: IconName; title: string; what: Seg[]; fields?: string; where: string }): Card {
+  const filled: Card['rows'] = ask.fields ? [['Filled in', [ask.fields]]] : [];
   return {
     kind: 'ask', icon: ask.icon, eyebrow: `${agent} needs your OK`, title: ask.title,
-    rows: [['What', ask.what], ['Where', [{ b: ask.where }]], ['Agent', [agent]]],
+    rows: [['What', ask.what], ...filled, ['Where', [{ b: ask.where }]], ['Agent', [agent]]],
   };
 }
 
