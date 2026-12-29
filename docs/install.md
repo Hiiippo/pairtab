@@ -75,7 +75,7 @@ depends on Hermes keeping that tool name; if it changes, the plugin must be upda
 | Private files | file modes | file modes | access list: you and the system |
 | Chrome finds the host by | a file in Chrome's folder | the same | a registry entry under your user |
 | A closed Chrome is started | in the background | only in a desktop session | minimized |
-| Run on a real computer | yes | not yet | not yet |
+| Run on a real computer | yes | not yet | yes |
 
 **Windows is weaker in three ways.** Python there has no Unix sockets, so the native host listens on a random port of
 127.0.0.1. (1) Every program and every other user signed in to the computer can see that port and connect to it; they

@@ -11,15 +11,15 @@
 <p align="center">
   <a href="https://github.com/Hiiippo/pairtab/actions/workflows/test.yml"><img src="https://github.com/Hiiippo/pairtab/actions/workflows/test.yml/badge.svg?branch=main" alt="test workflow"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache--2.0-blue" alt="Licence: Apache-2.0"></a>
-  <a href="docs/install.md#differences-between-systems"><img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey" alt="Platforms: macOS, Linux, Windows (Linux and Windows not yet tried on a real desktop)"></a>
+  <a href="docs/install.md#differences-between-systems"><img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey" alt="Platforms: macOS, Linux, Windows (Linux not yet tried on a real desktop)"></a>
   <img src="https://img.shields.io/badge/status-public%20beta-orange" alt="Status: public beta">
 </p>
 
 PairTab is an independent project: it is not the Hermes Browser Extension and not a Nous Research product. Not
 affiliated with Anthropic or Google.
 
-**Public beta**, version 0.10.1. It has been run on macOS. The Linux and Windows support is written and unit tested but
-**not yet tried on a real Linux or Windows desktop** ([details](docs/install.md#differences-between-systems)).
+**Public beta**, version 0.10.1. It has been run on macOS and Windows. The Linux support is written and unit tested but
+**not yet tried on a real Linux desktop** ([details](docs/install.md#differences-between-systems)).
 
 > [!WARNING]
 > The extension asks Chrome for full control of every site: it can read and act on any page you are signed in to,
