@@ -9,7 +9,7 @@ and it is there with its conversation. Each tab's panel has its own conversation
 panel and never move you.
 
 Opening it **shares that tab** with the agent picked in the panel: it can read, screenshot and act on exactly that tab,
-as you. The tab is put in a group **PairTab · <agent> (shared)**, and the panel says so.
+as you. The tab is put in a group **PairTab · &lt;agent&gt; (shared)**, and the panel says so.
 
 - **Every safety rule still applies:** approvals, site rules, sign-in yourself, Stop, password and card fields. A page
   you go to in that tab is the page the agent sees; an approval asked about the old page is dropped.
