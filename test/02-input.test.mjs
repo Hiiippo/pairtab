@@ -24,6 +24,32 @@ const frameSize = async () => {
   return [Number(m[1]), Number(m[2])];
 };
 
+describe('a button that moves after it was found', () => {
+  // Seen on Linux CI: the viewport changed between finding the button and pressing it, the press
+  // went to the page behind, and the call said the button was clicked.
+  const open = async script => {
+    await a.call('navigate', { url: server.url('/hostile.html') });
+    const ref = refOf(await a.text('outline_page', { filter: 'interactive' }), /A button/);
+    await js(`window.presses = []; addEventListener('mousedown', e => presses.push(e.target.tagName), true); ${script}; 1`);
+    return ref;
+  };
+  const button = `document.querySelector('button')`;
+
+  test('is found again and pressed', async () => {
+    const ref = await open(`addEventListener('mousemove', () => ${button}.style.marginTop = '150px', { once: true })`);
+    assert.match(await a.text('pointer', { action: 'left_click', ref }), /Clicked button "A button"/);
+    assert.equal(await js('document.title + " " + presses.join()'), 'clicked BUTTON');
+  });
+
+  test('that keeps moving is reported as not pressed, and nothing is', async () => {
+    const ref = await open(`addEventListener('mousemove', () => ${button}.style.marginTop = ${button}.style.marginTop ? '' : '150px')`);
+    const r = await a.raw('pointer', { action: 'left_click', ref });
+    assert.equal(r.isError, true);
+    assert.match(textOf(r), /moved away from where it was found, or something now lies over it, so it was not pressed/);
+    assert.equal(await js('presses.length'), '0');
+  });
+});
+
 describe('mouse', () => {
   test('left_click at a coordinate lands on the right CSS pixel', async () => {
     await a.call('navigate', { url: server.url('/mouse.html') });

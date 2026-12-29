@@ -1053,11 +1053,22 @@ interface Item { depth: number; line?: string; frame?: string }
     let covered: string | undefined;
     if (inView) {
       const hit = deepElementFromPoint(x, y);
-      const ok = hit && (hit === target || target.contains(hit) || hit.contains(target) && hit.tagName === 'LABEL' || isLabelFor(hit, el) || composedContains(target, hit));
-      if (!ok && hit && !(hit.tagName === 'IFRAME' && target.tagName === 'IFRAME'))
+      if (!reaches(hit, target, el) && hit && !(hit.tagName === 'IFRAME' && target.tagName === 'IFRAME'))
         covered = describe(hit);
     }
     return { x, y, desc: describe(el), covered, inViewport: inView };
+  }
+
+  /** Whether input that hits `hit` goes to the element of a ref (`target`: it, or its label). */
+  function reaches(hit: Element | null, target: Element, el: Element): boolean {
+    return !!hit && (hit === target || target.contains(hit) || hit.contains(target) && hit.tagName === 'LABEL' || isLabelFor(hit, el) || composedContains(target, hit));
+  }
+
+  /** Whether the point still hits the element of a ref. The page may have moved it since resolve(). */
+  function isAt(ref: string, x: number, y: number): boolean {
+    const el = elFor(ref);
+    const target: Element = !visibleRect(el) && (el as HTMLInputElement).labels?.[0] || el;
+    return reaches(deepElementFromPoint(x, y), target, el);
   }
 
   function composedContains(parent: Element, child: Element): boolean {
@@ -1918,7 +1929,7 @@ interface Item { depth: number; line?: string; frame?: string }
 
   const api: Record<string, (...args: any[]) => unknown> = {
     snapshot: output(snapshot), find: output(find), pageText: output(pageText), hit: output(hit),
-    resolve, frameRects, formInput, resolveField, setFiles, dropAt, scrollTo, info, target, fillTarget, enterTarget, spaceTarget, arrowTarget, choiceTarget, uploadTarget, sensitiveFocus, hasSensitive, sensitiveKind, guard, expectInput, stillAt, focusStill,
+    resolve, isAt, frameRects, formInput, resolveField, setFiles, dropAt, scrollTo, info, target, fillTarget, enterTarget, spaceTarget, arrowTarget, choiceTarget, uploadTarget, sensitiveFocus, hasSensitive, sensitiveKind, guard, expectInput, stillAt, focusStill,
     ping: () => 'pong',
     tokenFor,
   };

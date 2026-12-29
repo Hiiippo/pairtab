@@ -84,9 +84,10 @@ button { font: inherit; color: inherit; margin: 0; cursor: pointer; }
 kbd { font: inherit; font-size: var(--hb-text-meta); padding: 0 var(--hb-1); border: 1px solid var(--hb-ctl-line); border-radius: 3px; }
 
 /* ---------- Side panel ---------- */
-.panel { container-type: inline-size; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; background: var(--hb-bg); }
-.p-head { display: flex; align-items: center; gap: var(--hb-2); min-height: 44px; padding: 0 var(--hb-4); border-bottom: 1px solid var(--hb-line); background: var(--hb-surface); }
-.p-brand { flex: 1 1 0; min-width: 0; font-size: var(--hb-text-body); font-weight: var(--hb-weight-strong); white-space: nowrap; }
+/* (Differs: the column never grows past the panel, whatever the font makes of a word.) */
+.panel { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; background: var(--hb-bg); }
+.p-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--hb-2); min-height: 44px; padding: 0 var(--hb-4); border-bottom: 1px solid var(--hb-line); background: var(--hb-surface); }
+.p-brand { flex: 1 1 auto; min-width: 0; font-size: var(--hb-text-body); font-weight: var(--hb-weight-strong); overflow-wrap: anywhere; }
 .p-logo { width: 18px; height: 18px; flex: none; }
 .p-logo path:first-of-type { fill: currentColor; }
 .p-logo path:last-of-type { fill: var(--hb-signal); }

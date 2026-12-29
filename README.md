@@ -18,7 +18,7 @@
 PairTab is an independent project: it is not the Hermes Browser Extension and not a Nous Research product. Not
 affiliated with Anthropic or Google.
 
-**Public beta**, version 0.9.1. It has been run on macOS. The Linux and Windows support is written and unit tested but
+**Public beta**, version 0.9.2. It has been run on macOS. The Linux and Windows support is written and unit tested but
 **not yet tried on a real Linux or Windows desktop** ([details](docs/install.md#differences-between-systems)).
 
 > [!WARNING]

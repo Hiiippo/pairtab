@@ -3,6 +3,7 @@ import { debuggerFor } from '../cdp';
 import { fieldTarget, focusTarget, pointTarget, refuseTypeAhead, stillFocused } from '../gate';
 import { assertFocusSafe, refused, setTypingGuard } from '../guard';
 import { moveCursor, passClicks, showWorking } from '../indicator';
+import type { Hop } from '../delivery';
 import { click, drag, hover, parseModifiers, pressChord, resolveChord, typeText, wheel } from '../input';
 import { beforeInput } from '../newtabs';
 import { callFrame, ensureAgent, frames, parseRef, resolveRefPoint } from '../page';
@@ -47,6 +48,20 @@ async function look(tabId: number, point: { x: number; y: number }, ref?: string
   } finally {
     await passClicks(tabId, false);
   }
+}
+
+/**
+ * A ref was turned into a point earlier in the call, and the page may have moved since (a resize,
+ * a reflow, a hover). Unless something already lay on the element then, the point must still hit it:
+ * otherwise the input would go elsewhere and be reported as done on the element.
+ */
+async function assertStillOnRef(tabId: number, point: Point, ref: unknown, route: Hop[] | undefined): Promise<void> {
+  if (!ref || point.covered)
+    return;
+  const parsed = parseRef(ref);
+  const hop = route?.find(h => h.frameId === parsed.frameId);
+  if (!hop || !await callFrame<boolean>(tabId, parsed.frameId, 'isAt', parsed.ref, hop.x, hop.y))
+    throw new ToolError(`${point.desc} moved away from where it was found, or something now lies over it, so it was not pressed. Look at the page again.`, 'moved_target');
 }
 
 /**
@@ -131,20 +146,40 @@ async function doZoom(ctx: Ctx, args: Record<string, any>) {
 
 async function doClick(ctx: Ctx, args: Record<string, any>, action: string) {
   const tabId = await useTab(ctx, args);
-  const point = await targetPoint(ctx, tabId, args);
+  let point = await targetPoint(ctx, tabId, args);
   await ensureAgent(tabId).catch(() => {});
   const before = (await chrome.tabs.get(tabId)).url;
   const what = point.desc ?? (await describeAt(tabId, point.x, point.y)) ?? '';
   void showWorking(ctx.session, tabId);
-  void moveCursor(tabId, point.x, point.y, 'click');
   const button = action === 'right_click' ? 'right' : 'left';
   const clickCount = action === 'double_click' ? 2 : action === 'triple_click' ? 3 : 1;
   const verbFor = { left_click: 'press', right_click: 'right-click', double_click: 'double-click', triple_click: 'triple-click' }[action]!;
-  ctx.effect = { tabId, x: point.x, y: point.y, kind: 'click' };
-  const gate = pointGate(ctx, tabId, point, verbFor, new Set(), args.ref);
-  const locate = async () => (await look(tabId, point)).route;
-  const r = await click(tabId, point.x, point.y, { button, clickCount, modifiers: parseModifiers(args.modifiers), locate, beforePress: async () => (await gate()).route })
-    .finally(() => void passClicks(tabId, false));
+  let r: { dialog?: boolean };
+  // An element that moved before anything was pressed is found again, and judged again from scratch.
+  for (let attempt = 1; ; attempt++) {
+    let pressing = false;
+    void moveCursor(tabId, point.x, point.y, 'click');
+    ctx.effect = { tabId, x: point.x, y: point.y, kind: 'click' };
+    const gate = pointGate(ctx, tabId, point, verbFor, new Set(), args.ref);
+    const locate = async () => (await look(tabId, point)).route;
+    const beforePress = async () => {
+      const { route } = await gate();
+      await assertStillOnRef(tabId, point, args.ref, route);
+      pressing = true;
+      return route;
+    };
+    try {
+      r = await click(tabId, point.x, point.y, { button, clickCount, modifiers: parseModifiers(args.modifiers), locate, beforePress })
+        .finally(() => void passClicks(tabId, false));
+      break;
+    } catch (error: any) {
+      if (error?.code !== 'moved_target' || pressing || attempt === 3)
+        throw error;
+    }
+    await sleep(150);
+    checkContinue(ctx);
+    point = await targetPoint(ctx, tabId, args);
+  }
   const notes: string[] = [];
   if (point.covered)
     notes.push(`Note: ${point.covered} was on top of the element, so it may have received the click instead.`);

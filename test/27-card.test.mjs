@@ -96,6 +96,16 @@ describe('the buttons fit', () => {
           await sleep(100);
           assert.deepEqual(await misfits(page), [], `${name}, long labels at ${width} px`);
         }
+        // Fonts differ by system (Linux's run wider than a Mac's): everything again, much wider.
+        await page.evaluate(`document.head.insertAdjacentHTML('beforeend', '<style>* { font-family: Verdana, "DejaVu Sans", sans-serif !important; letter-spacing: 0.2em !important }</style>')`);
+        for (const width of [280, 300, 360, 520]) {
+          await page.resize(width);
+          await sleep(100);
+          assert.deepEqual(await misfits(page), [], `${name}, wide font at ${width} px`);
+          if (process.env.HB_SHOTS && width === 280)
+            fs.writeFileSync(path.join(process.env.HB_SHOTS, `${name}-wide-280.png`), await page.screenshot());
+          assert.equal(await page.evaluate('document.documentElement.scrollWidth > innerWidth'), false, `${name} scrolls with a wide font at ${width} px`);
+        }
       }
     } finally {
       await admin.debug('answer', { answer: 'deny' });
