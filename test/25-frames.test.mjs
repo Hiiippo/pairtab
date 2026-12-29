@@ -116,7 +116,11 @@ describe('a drag is dropped on nothing but what was checked', () => {
     }
 
     test(`a cover over the frame: refused before the press (${name})`, async () => {
-      const points = await open('&cover=now');
+      // The points are read before the cover is there: a hover under it is not a hover.
+      const points = await open('');
+      await a.call('navigate', { url: server.url(page(src(), '&cover=now')) });
+      const covered = await pointer({ action: 'hover', ref: await ref('Delete account') });
+      assert.match(covered.reply, /was not hovered/);
       const r = await refusing({ action: 'left_click_drag', ...points });
       await sleep(300);
       assert.doesNotMatch(await logged(), /held|dropped-on/, r.reply);

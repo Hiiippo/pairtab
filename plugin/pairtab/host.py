@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ipc  # noqa: E402
 import osplat  # noqa: E402
 
-VERSION = "0.9.2"
+VERSION = "0.9.3"
 CHUNK_CHARS = 256 * 1024
 FRAME_LIMIT = 1024 * 1024 - 1024  # Chrome drops messages over 1 MB from a host
 LINE_LIMIT = 32 * 1024 * 1024

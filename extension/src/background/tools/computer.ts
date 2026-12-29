@@ -15,12 +15,13 @@ import { checkContinue, settleAfterAction, useTab, type Ctx, type ToolFn } from 
 
 interface Point { x: number; y: number; desc?: string; covered?: string; frame: Frame; shown: [number, number] }
 
-async function targetPoint(ctx: Ctx, tabId: number, args: Record<string, any>, key: 'coordinate' | 'start_coordinate' = 'coordinate'): Promise<Point> {
+async function targetPoint(ctx: Ctx, tabId: number, args: Record<string, any>, key: 'coordinate' | 'start_coordinate' = 'coordinate', scroll = true): Promise<Point> {
   const frame = await currentFrame(ctx.session, tabId);
   if (key === 'coordinate' && args.ref) {
-    const p = await resolveRefPoint(tabId, args.ref);
+    const p = await resolveRefPoint(tabId, args.ref, scroll);
     if (!p.inViewport)
-      throw new ToolError(`${args.ref} (${p.desc}) could not be scrolled into view.`, 'not_visible');
+      throw new ToolError(scroll ? `${args.ref} (${p.desc}) could not be scrolled into view.`
+        : `${args.ref} (${p.desc}) is not in view, and scrolling now would move what is at the start point. Scroll until both are visible, then take the start point from a new screenshot.`, 'not_visible');
     return { x: p.x, y: p.y, desc: `${p.desc} [${parseRef(args.ref).ref}]`, covered: p.covered, frame, shown: fromCss(frame, p.x, p.y) };
   }
   if (args[key] === undefined) {
@@ -55,13 +56,13 @@ async function look(tabId: number, point: { x: number; y: number }, ref?: string
  * a reflow, a hover). Unless something already lay on the element then, the point must still hit it:
  * otherwise the input would go elsewhere and be reported as done on the element.
  */
-async function assertStillOnRef(tabId: number, point: Point, ref: unknown, route: Hop[] | undefined): Promise<void> {
+async function assertStillOnRef(tabId: number, point: Point, ref: unknown, route: Hop[] | undefined, undone = 'pressed', dragging = false): Promise<void> {
   if (!ref || point.covered)
     return;
   const parsed = parseRef(ref);
   const hop = route?.find(h => h.frameId === parsed.frameId);
-  if (!hop || !await callFrame<boolean>(tabId, parsed.frameId, 'isAt', parsed.ref, hop.x, hop.y))
-    throw new ToolError(`${point.desc} moved away from where it was found, or something now lies over it, so it was not pressed. Look at the page again.`, 'moved_target');
+  if (!hop || !await callFrame<boolean>(tabId, parsed.frameId, 'isAt', parsed.ref, hop.x, hop.y, dragging))
+    throw new ToolError(`${point.desc} moved away from where it was found, or something now lies over it, so it was not ${undone}. Look at the page again.`, 'moved_target');
 }
 
 /**
@@ -194,48 +195,102 @@ async function doClick(ctx: Ctx, args: Record<string, any>, action: string) {
 
 async function doHover(ctx: Ctx, args: Record<string, any>) {
   const tabId = await useTab(ctx, args);
-  const point = await targetPoint(ctx, tabId, args);
-  void moveCursor(tabId, point.x, point.y);
-  ctx.effect = { tabId, x: point.x, y: point.y, kind: 'hover' };
+  let point = await targetPoint(ctx, tabId, args);
   await ensureAgent(tabId).catch(() => {});
-  await hover(tabId, point.x, point.y, async () => {
-    const { route } = await look(tabId, point);
-    await passClicks(tabId, true);
-    return route;
-  }).finally(() => void passClicks(tabId, false));
+  // As for a click: an element the pointer missed is found again. Hovering presses nothing, so it
+  // can be repeated.
+  for (let attempt = 1; ; attempt++) {
+    void moveCursor(tabId, point.x, point.y);
+    ctx.effect = { tabId, x: point.x, y: point.y, kind: 'hover' };
+    const own = args.ref && !point.covered ? parseRef(args.ref) : undefined;
+    try {
+      await hover(tabId, point.x, point.y, async () => {
+        const { route } = await look(tabId, point);
+        await passClicks(tabId, true);
+        await assertStillOnRef(tabId, point, args.ref, route, 'hovered');
+        return route;
+      }, own).finally(() => void passClicks(tabId, false));
+      break;
+    } catch (error: any) {
+      if (!args.ref || error?.code !== 'moved_target' && error?.code !== 'not_confirmed')
+        throw error;
+      if (attempt === 3)
+        throw new ToolError(`The pointer did not reach ${point.desc} (it moved, or something lies over it), so it was not hovered. Look at the page again.`, 'moved_target');
+    }
+    await sleep(150);
+    checkContinue(ctx);
+    point = await targetPoint(ctx, tabId, args);
+  }
   await sleep(300);
   const what = point.desc ?? (await describeAt(tabId, point.x, point.y));
-  return text(`Moved the mouse over ${what || 'the page'} at (${point.shown[0]}, ${point.shown[1]}).`);
+  const note = point.covered ? ` Note: ${point.covered} was on top of the element, so the pointer may be over that instead.` : '';
+  return text(`Moved the mouse over ${what || 'the page'} at (${point.shown[0]}, ${point.shown[1]}).${note}`);
 }
 
 async function doDrag(ctx: Ctx, args: Record<string, any>) {
   const tabId = await useTab(ctx, args);
   const from = await targetPoint(ctx, tabId, args, 'start_coordinate');
-  const to = await targetPoint(ctx, tabId, args, 'coordinate');
+  // The start is a point the caller saw, so finding a ref to drop on must not scroll the page.
+  let to = await targetPoint(ctx, tabId, args, 'coordinate', false);
   await ensureAgent(tabId).catch(() => {});
-  void moveCursor(tabId, from.x, from.y);
-  ctx.effect = { tabId, x: from.x, y: from.y, x2: to.x, y2: to.y, kind: 'drag' };
-  const approved: Approved = new Set();
-  const start = pointGate(ctx, tabId, from, 'press and drag', approved);
-  const end = pointGate(ctx, tabId, to, 'drop onto', approved);
-  // Dragged text must not land in a password, card or code field.
-  const endChecked = async () => {
-    const target = await end();
-    if (target.sensitive)
-      throw refused();
-    return target.route;
-  };
-  await drag(tabId, from, to, {
-    locate: async () => (await look(tabId, from)).route,
-    // Both ends are judged before anything is pressed, the start last so it is the freshest.
-    beforePress: async () => {
-      const last = await endChecked();
-      return { to: last, from: (await start()).route };
-    },
-    beforeRelease: endChecked,
-  }).finally(() => void passClicks(tabId, false));
+  let held: string | undefined;
+  // A drop target that moved before anything was pressed is found again, and both ends are judged
+  // again from scratch.
+  for (let attempt = 1; ; attempt++) {
+    void moveCursor(tabId, from.x, from.y);
+    ctx.effect = { tabId, x: from.x, y: from.y, x2: to.x, y2: to.y, kind: 'drag' };
+    const approved: Approved = new Set();
+    const start = pointGate(ctx, tabId, from, 'press and drag', approved);
+    const end = pointGate(ctx, tabId, to, 'drop onto', approved);
+    // Dragged text must not land in a password, card or code field.
+    const endChecked = async () => {
+      const target = await end();
+      if (target.sensitive)
+        throw refused();
+      return target.route;
+    };
+    try {
+      await drag(tabId, from, to, {
+        locate: async () => (await look(tabId, from)).route,
+        // Both ends are judged before anything is pressed, the start last so it is the freshest.
+        beforePress: async () => {
+          const last = await endChecked();
+          const first = (await start()).route;
+          if (args.ref) {
+            // The start is only a point: what is found there again must be what was there before.
+            const way = first?.map(h => `${h.frameId}:${h.key}`).join('|');
+            if (held !== undefined && way !== held)
+              throw new ToolError('What is at the start point changed, so nothing was pressed. Look at the page again.', 'stale_approval');
+            held = way;
+            await assertStillOnRef(tabId, to, args.ref, last, 'dragged onto');
+            const { frameId } = parseRef(args.ref);
+            const hop = first?.find(h => h.frameId === frameId);
+            if (hop)
+              await callFrame(tabId, frameId, 'grab', hop.x, hop.y);
+          }
+          return { to: last, from: first };
+        },
+        beforeRelease: async () => {
+          const last = await endChecked();
+          await assertStillOnRef(tabId, to, args.ref, last, 'dropped on: the drag was called off', true).catch(error => {
+            throw error?.code === 'moved_target' ? new ToolError(error.message, 'stale_approval') : error;
+          });
+          return last;
+        },
+      }).finally(() => void passClicks(tabId, false));
+      break;
+    } catch (error: any) {
+      // Only the check before the press raises this code.
+      if (error?.code !== 'moved_target' || attempt === 3)
+        throw error;
+    }
+    await sleep(150);
+    checkContinue(ctx);
+    to = await targetPoint(ctx, tabId, args, 'coordinate', false);
+  }
   void moveCursor(tabId, to.x, to.y);
-  return text(`Dragged from (${from.shown[0]}, ${from.shown[1]}) to (${to.shown[0]}, ${to.shown[1]}).`);
+  const note = to.covered ? ` Note: ${to.covered} was on top of the element, so it may have received the drop instead.` : '';
+  return text(`Dragged from (${from.shown[0]}, ${from.shown[1]}) to (${to.shown[0]}, ${to.shown[1]}).${note}`);
 }
 
 /** The check directly before a key that presses or picks: judged, then still focused. */

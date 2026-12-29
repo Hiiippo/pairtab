@@ -137,12 +137,12 @@ async function moveTo(d: TabDebugger, x: number, y: number, spot: Spot, steps = 
   mouse.set(d.tabId, { x, y });
 }
 
-export async function hover(tabId: number, x: number, y: number, locate: Locate): Promise<void> {
+export async function hover(tabId: number, x: number, y: number, locate: Locate, own?: { frameId: number; ref: string }): Promise<void> {
   const d = debuggerFor(tabId);
   await drawing(d, async () => {
     const route = await locate();
     const spot = spotFor({ x, y }, route, await sessionsFor(tabId, route));
-    const arrived = await expectArrival(tabId, spot, 'hover');
+    const arrived = await expectArrival(tabId, spot, 'hover', true, own);
     await moveTo(d, x, y, spot, 3);
     if (!d.dialog && !await arrived())
       throw notConfirmed('The mouse pointer');

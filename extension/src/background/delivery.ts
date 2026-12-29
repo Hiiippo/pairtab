@@ -70,7 +70,7 @@ const moved = () => new ToolError('What is at that point is no longer what was c
  * shown. The returned function waits, briefly, until the target frame says the input arrived; false
  * means that cannot be shown, not that it did not happen.
  */
-export async function expectArrival(tabId: number, spot: Spot, kind: 'press' | 'hover' | 'release', atElement = true): Promise<() => Promise<boolean>> {
+export async function expectArrival(tabId: number, spot: Spot, kind: 'press' | 'hover' | 'release', atElement = true, own?: { frameId: number; ref: string }): Promise<() => Promise<boolean>> {
   const judged = kind !== 'hover';
   const target = spot.route?.[spot.route.length - 1];
   if (!target) {
@@ -88,7 +88,7 @@ export async function expectArrival(tabId: number, spot: Spot, kind: 'press' | '
   let done: () => void = () => {};
   const arrived = new Promise<boolean>(resolve => { done = () => resolve(true); });
   waiting.set(nonce, { tabId, frameId: target.frameId, done });
-  const armed = await callFrame<boolean>(tabId, target.frameId, 'expectInput', nonce, kind, target.x, target.y, judged ? target.key ?? '' : null, atElement)
+  const armed = await callFrame<boolean>(tabId, target.frameId, 'expectInput', nonce, kind, target.x, target.y, judged ? target.key ?? '' : null, atElement, own?.frameId === target.frameId ? own.ref : undefined)
     .catch(() => false);
   if (judged && !armed) {
     waiting.delete(nonce);

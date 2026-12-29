@@ -1064,11 +1064,34 @@ interface Item { depth: number; line?: string; frame?: string }
     return !!hit && (hit === target || target.contains(hit) || hit.contains(target) && hit.tagName === 'LABEL' || isLabelFor(hit, el) || composedContains(target, hit));
   }
 
-  /** Whether the point still hits the element of a ref. The page may have moved it since resolve(). */
-  function isAt(ref: string, x: number, y: number): boolean {
+  /**
+   * Whether the point still hits the element of a ref. The page may have moved it since resolve().
+   * During a drag, what is being dragged may lie on top of it: then it has to be where it was.
+   */
+  function isAt(ref: string, x: number, y: number, dragging = false): boolean {
     const el = elFor(ref);
     const target: Element = !visibleRect(el) && (el as HTMLInputElement).labels?.[0] || el;
-    return reaches(deepElementFromPoint(x, y), target, el);
+    const hit = deepElementFromPoint(x, y);
+    if (reaches(hit, target, el))
+      return true;
+    const rect = dragging && hit ? visibleRect(target) : null;
+    if (!rect || x < rect.left || x > rect.right || y < rect.top || y > rect.bottom)
+      return false;
+    return grabbed.some(g => composedContains(g.el, hit!) && !composedContains(g.el, target)
+      && (g.el.getBoundingClientRect().left !== g.left || g.el.getBoundingClientRect().top !== g.top));
+  }
+
+  // What lay under the start of a drag, and around it, and where: whatever of it moves is dragged.
+  let grabbed: Array<{ el: Element; left: number; top: number }> = [];
+
+  function grab(x: number, y: number): void {
+    grabbed = [];
+    for (let el: any = deepElementFromPoint(x, y); el && el !== document.body && el !== document.documentElement; el = el.parentNode ?? el.host) {
+      if (el instanceof Element) {
+        const r = el.getBoundingClientRect();
+        grabbed.push({ el, left: r.left, top: r.top });
+      }
+    }
   }
 
   function composedContains(parent: Element, child: Element): boolean {
@@ -1902,18 +1925,20 @@ interface Item { depth: number; line?: string; frame?: string }
   /**
    * Tells the background when the next input of this kind really arrives here: at the element under
    * the point now, when `atElement`. False, and not armed, when a judged `key` is no longer at the
-   * point. A press Chrome loses raises no error anywhere else.
+   * point. A press Chrome loses raises no error anywhere else. With `own` (a ref), the point must
+   * hit that element now, and only input arriving at the point itself counts, not on the way there.
    */
-  function expectInput(nonce: string, kind: keyof typeof ARRIVAL, x: number, y: number, key: string | null, atElement: boolean): boolean {
+  function expectInput(nonce: string, kind: keyof typeof ARRIVAL, x: number, y: number, key: string | null, atElement: boolean, own?: string): boolean {
     disarm();
-    if (key !== null && !stillAt(x, y, key))
+    if (key !== null && !stillAt(x, y, key) || own && !isAt(own, x, y))
       return false;
     const wanted = atElement ? deepElementFromPoint(x, y) : null;
     const seen = (event: Event) => {
       const path = event.composedPath();
       // The path stops at the host of a closed shadow root; the element may be inside it.
       const host = path[0] instanceof Element && shadowRootOf(path[0]) ? path[0] : null;
-      if (!event.isTrusted || wanted && !path.includes(wanted) && !(host && composedContains(host, wanted)))
+      const passing = own && (Math.abs((event as MouseEvent).clientX - x) > 2 || Math.abs((event as MouseEvent).clientY - y) > 2);
+      if (!event.isTrusted || passing || wanted && !path.includes(wanted) && !(host && composedContains(host, wanted)))
         return;
       disarm();
       void chrome.runtime.sendMessage({ type: 'hbp-arrived', nonce }).catch(() => {});
@@ -1929,7 +1954,7 @@ interface Item { depth: number; line?: string; frame?: string }
 
   const api: Record<string, (...args: any[]) => unknown> = {
     snapshot: output(snapshot), find: output(find), pageText: output(pageText), hit: output(hit),
-    resolve, isAt, frameRects, formInput, resolveField, setFiles, dropAt, scrollTo, info, target, fillTarget, enterTarget, spaceTarget, arrowTarget, choiceTarget, uploadTarget, sensitiveFocus, hasSensitive, sensitiveKind, guard, expectInput, stillAt, focusStill,
+    resolve, isAt, grab, frameRects, formInput, resolveField, setFiles, dropAt, scrollTo, info, target, fillTarget, enterTarget, spaceTarget, arrowTarget, choiceTarget, uploadTarget, sensitiveFocus, hasSensitive, sensitiveKind, guard, expectInput, stillAt, focusStill,
     ping: () => 'pong',
     tokenFor,
   };
