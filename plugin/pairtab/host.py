@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ipc  # noqa: E402
 import osplat  # noqa: E402
 
-VERSION = "0.9.3"
+VERSION = "0.10.0"
 CHUNK_CHARS = 256 * 1024
 FRAME_LIMIT = 1024 * 1024 - 1024  # Chrome drops messages over 1 MB from a host
 LINE_LIMIT = 32 * 1024 * 1024
@@ -92,6 +92,7 @@ class Host:
         self.out_lock = threading.Lock()
         self.client_lock = threading.Lock()
         self.chunk_id = 0
+        self.audit_failed = False
         self.socket_path = self.run / f"{os.getpid()}.sock"
         self.info_path = self.run / f"{os.getpid()}.json"
         self.info = {"pid": os.getpid(), "startedAt": int(time.time() * 1000),
@@ -148,9 +149,17 @@ class Host:
             pass  # not there yet, or (Windows) open in another program: rotated another time
         line = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 **{k: entry[k] for k in AUDIT_KEYS if entry.get(k) is not None}}
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        with os.fdopen(fd, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(line, ensure_ascii=False) + "\n")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(line, ensure_ascii=False) + "\n")
+        except OSError as exc:  # a full disk, say: the agents stay connected and the owner is told
+            if not self.audit_failed:
+                self.audit_failed = True
+                print(f"the audit log cannot be written: {exc}", file=sys.stderr)
+                self.to_extension({"t": "audit_failed", "reason": exc.strerror or type(exc).__name__})
+        else:
+            self.audit_failed = False
 
     def on_extension(self, message: dict) -> None:
         kind = message.get("t")

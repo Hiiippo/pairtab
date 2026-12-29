@@ -20,6 +20,7 @@ async function followFrames(tabId: number, method: 'target' | 'enterTarget' | 's
   const contexts: string[] = [];
   const keys: string[] = [];
   const facts: string[] = [];
+  const dialogs: string[] = [];
   const insides: string[] = [];
   const fields: string[] = [];
   let twinFrame = false;
@@ -28,6 +29,7 @@ async function followFrames(tabId: number, method: 'target' | 'enterTarget' | 's
     outer.push(r.text);
     contexts.push(r.context ?? '');
     insides.push(r.inside ?? r.context ?? '');
+    dialogs.push(r.dialog ?? '');
     fields.push(r.fields ?? '');
     keys.push(`${frameId}:${r.key}`);
     facts.push(r.facts ?? '');
@@ -50,7 +52,8 @@ async function followFrames(tabId: number, method: 'target' | 'enterTarget' | 's
   const unclear = !!r.unclear || twinFrame && !r.context;
   // The iframe's own title ("Secure payment input frame") counts too.
   const shown = { name: r.name, inside: [r.inside ?? r.context, ...insides].filter(Boolean).join(' · '), fields: [r.fields, ...fields].filter(Boolean).join(' · ') || undefined };
-  return { ...shown, text: [...outer, r.text].join(' ').trim(), role: r.role, context: [r.context, ...contexts].filter(Boolean).join(' · '), facts: facts.join('|'), unclear, sensitive: r.sensitive, key: keys.join('|'), route: point ? route : undefined, focus: point ? undefined : held };
+  const dialog = [r.dialog, ...dialogs].filter(Boolean).join(' · ') || undefined;
+  return { ...shown, dialog, frameId, text: [...outer, r.text].join(' ').trim(), role: r.role, context: [r.context, ...contexts].filter(Boolean).join(' · '), facts: facts.join('|'), unclear, sensitive: r.sensitive, key: keys.join('|'), route: point ? route : undefined, focus: point ? undefined : held };
 }
 
 /** Directly before a judged key goes down: the focus is where the gate read it, in every frame. */
@@ -84,14 +87,14 @@ export function pointTarget(tabId: number, point: { x: number; y: number }, ref?
     // What is known about the ref's own element stays: it may be the only sensitive one of the two.
     // The card names the one that is the reason for asking.
     const name = !classifyRisk(hit.text) && classifyRisk(own.text) ? own.name : hit.name ?? own.name;
-    return { ...out, name, facts: `${hit.facts ?? ''}+${own.facts ?? ''}`, unclear: !!hit.unclear || !!own.unclear && !!classifyRisk(own.text) };
+    return { ...out, name, dialog: hit.dialog ?? own.dialog, frameId: hit.frameId ?? parsed.frameId, facts: `${hit.facts ?? ''}+${own.facts ?? ''}`, unclear: !!hit.unclear || !!own.unclear && !!classifyRisk(own.text) };
   });
 }
 
 /** The field a fill would change, with what the fill would tick or choose. */
 export function fieldTarget(tabId: number, ref: string, value: unknown): Promise<RiskTarget> {
   const parsed = parseRef(ref);
-  return orUnreadable(() => callFrame<RiskTarget>(tabId, parsed.frameId, 'fillTarget', parsed.ref, value));
+  return orUnreadable(async () => ({ ...await callFrame<RiskTarget>(tabId, parsed.frameId, 'fillTarget', parsed.ref, value), frameId: parsed.frameId }));
 }
 
 /** What Enter, Space or an arrow key would press or pick with the focus where it is now. */

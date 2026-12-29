@@ -1410,7 +1410,7 @@ interface Item { depth: number; line?: string; frame?: string }
   const documentId = Math.random().toString(36).slice(2);
   const keyOf = (el: Element) => `${documentId}:${refFor(el)}:${location.href}`;
 
-  interface Target { text: string; name?: string; inside?: string; fields?: string; role: string; context?: string; facts?: string; unclear?: boolean; toggles?: boolean; key?: string; sensitive?: boolean; form?: string; frame?: { token: string; x: number; y: number } }
+  interface Target { text: string; name?: string; inside?: string; fields?: string; role: string; context?: string; dialog?: string; facts?: string; unclear?: boolean; toggles?: boolean; key?: string; sensitive?: boolean; form?: string; frame?: { token: string; x: number; y: number } }
 
   const ITEM = 'tr,li,dialog,article,[role=row],[role=listitem],[role=article],[role=dialog],[role=alertdialog],[role=option],[role=treeitem],[class~=card]';
   const isButton = (e: Element) => e.matches('button,[role=button],input[type=button],input[type=submit],input[type=reset],input[type=image]');
@@ -1642,6 +1642,26 @@ interface Item { depth: number; line?: string; frame?: string }
     });
   }
 
+  const DIALOG = 'dialog,[role=dialog],[role=alertdialog],[aria-modal=true]';
+  const DISMISS = /^(cancel|close|dismiss|back|no|[×✕x]|annuller|luk|nej|tilbage|cancelar|cerrar)$/i;
+
+  /**
+   * What the dialog around a control says, for judging the control: "Yes" means what was asked.
+   * Not for a button that only closes it, a field to type in, or a long stretch of plain text.
+   * `submits`: Enter in this field acts, so the dialog counts there too.
+   */
+  function dialogWords(el: Element, submits = false): string | undefined {
+    const name = forOutput(() => ownName(el)).replace(/[\p{Cf}]/gu, '');
+    if (!submits && (DISMISS.test(name) || isTypingField(el) || name.length > 60 && !el.matches(ACTIONABLE)))
+      return undefined;
+    const said: string[] = [];
+    for (let node: Node | null = up(el); node; node = up(node)) {
+      if (node instanceof Element && node.matches(DIALOG))
+        said.push(nameOf(node, 'dialog'), itemDescription(node, el));
+    }
+    return clean(said.join(' '), 2000) || undefined;
+  }
+
   /**
    * Facts about the element at a point or ref, for risky-action checks and GIF labels. `check` asks
    * for the twin search even when the element's own words are not risky (the caller's may be).
@@ -1657,6 +1677,7 @@ interface Item { depth: number; line?: string; frame?: string }
         text: [found.getAttribute('title') ?? '', found.getAttribute('name') ?? '', found.id].join(' ').trim(),
         role: 'iframe',
         context: itemWords(found),
+        dialog: dialogWords(found),
         facts: factsOf(found, itemOf(found).item),
         unclear: hasTwin(found, itemWords(found)),
         key: keyOf(found),
@@ -1670,14 +1691,16 @@ interface Item { depth: number; line?: string; frame?: string }
     const control = el.tagName === 'LABEL' ? (el as HTMLLabelElement).control : null;
     const text = [selfText(el), control ? selfText(control) : ''].filter(Boolean).join(' ').trim();
     const { item, words } = itemOf(el);
+    const dialog = dialogWords(el);
     return {
       text,
       role: control ? roleOf(control) : role,
       context: words,
+      dialog,
       name: plainName(control ?? el),
       ...about(el),
       facts: factsOf(control ?? el, item),
-      unclear: (check || window !== window.top || !!classifyRisk(text)) && hasTwin(el, words),
+      unclear: (check || window !== window.top || !!classifyRisk(text) || !!classifyRisk(dialog ?? '')) && hasTwin(el, words),
       key: keyOf(el),
       sensitive: isSensitiveField(found) || isSensitiveField(el) || isSensitiveField(control),
       form: form ? clean([form.getAttribute('action'), form.id, form.getAttribute('name'), form.getAttribute('aria-label')].filter(Boolean).join(' '), 120) : undefined,
@@ -1794,7 +1817,7 @@ interface Item { depth: number; line?: string; frame?: string }
         const t = target(refFor(submit), undefined, undefined, true);
         return { ...t, text: `${t.text} ${formText}`.trim(), role: t.role || 'button', context: t.context || itemWords(el), ...(t.context ? {} : about(el)) };
       }
-      return { text: formText, name: clean(form.getAttribute('aria-label'), 80) || 'this form', role: 'form', context: itemWords(el), ...about(el), facts: factsOf(el, itemOf(el).item) };
+      return { text: formText, name: clean(form.getAttribute('aria-label'), 80) || 'this form', role: 'form', context: itemWords(el), dialog: dialogWords(el, true), ...about(el), facts: factsOf(el, itemOf(el).item) };
     }
     if (el.tagName === 'TEXTAREA' || (el as HTMLElement).isContentEditable) {
       // A message box: Enter usually sends. With no Send button in sight, describe the box itself,
@@ -1828,7 +1851,7 @@ interface Item { depth: number; line?: string; frame?: string }
 
   /** A text box with no button next to it. In a chat ("Message #general", "Write a reply") Enter sends. */
   function messageBox(el: Element): Target {
-    return { ...messageBoxLabel(el), context: itemWords(el), ...about(el), facts: factsOf(el, itemOf(el).item) };
+    return { ...messageBoxLabel(el), context: itemWords(el), dialog: dialogWords(el, true), ...about(el), facts: factsOf(el, itemOf(el).item) };
   }
 
   function messageBoxLabel(el: Element): { text: string; role: string } {

@@ -236,10 +236,11 @@ async function dragDrawn(d: TabDebugger, from: { x: number; y: number }, to: { x
     throw notConfirmed('The drop');
 }
 
-export async function wheel(tabId: number, x: number, y: number, deltaX: number, deltaY: number): Promise<void> {
+export async function wheel(tabId: number, x: number, y: number, deltaX: number, deltaY: number, beforeTurn?: () => Promise<unknown>): Promise<void> {
   const d = debuggerFor(tabId);
   await drawing(d, async () => {
     await move(d, x, y);
+    await beforeTurn?.();
     await guarded(d, () => d.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY, button: 'none' }));
   });
 }

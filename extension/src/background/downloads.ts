@@ -28,6 +28,14 @@ async function holderOf(item: chrome.downloads.DownloadItem): Promise<{ session:
   const agentTab = tabs.find(t => t.id !== undefined && sessions.agentHolds(t.id) && origins.has(originOf(t.url)));
   if (agentTab)
     return { session: sessions.ownerOf(agentTab.id!)!, sure: true };
+  // A frame in an agent's tab: it may be the agent's download or the owner's own, so the owner is asked.
+  for (const t of tabs) {
+    if (t.id === undefined || !sessions.agentHolds(t.id))
+      continue;
+    const frames = await chrome.webNavigation.getAllFrames({ tabId: t.id }).catch(() => null);
+    if (frames?.some(f => origins.has(originOf(f.url))))
+      return { session: sessions.ownerOf(t.id)!, sure: false };
+  }
   const referrer = originOf(item.referrer);
   if (referrer && tabs.some(t => t.id !== undefined && !sessions.agentHolds(t.id) && originOf(t.url) === referrer))
     return undefined;

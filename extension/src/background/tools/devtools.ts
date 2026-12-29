@@ -1,10 +1,15 @@
-import { debuggerFor, existingDebugger, formatRemoteObject } from '../cdp';
+import { debuggerFor, existingDebugger, formatRemoteObject, type TabDebugger } from '../cdp';
 import { pageHasSensitiveField } from '../guard';
 import { beforeInput } from '../newtabs';
+import { blockedBy, unapproved } from '../policy';
+import { testHooks } from '../screenshots';
 import { getSettings, isDevHost } from '../settings';
 import { holdError, holdOn } from '../signin';
-import { capLines, hostnameOf, redactText, redactUrl, text, ToolError } from '../util';
-import { useTab, type ToolFn } from './common';
+import { capLines, hostnameOf, redactText, redactUrl, sleep, text, ToolError } from '../util';
+import { useTab, type Ctx, type ToolFn } from './common';
+
+/** True only in the test build. */
+declare const __HB_TEST__: boolean;
 
 const SERIALIZE = `function () {
   const seen = new WeakSet();
@@ -49,6 +54,24 @@ const SERIALIZE = `function () {
   return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
 }`;
 
+/** The tab's current document, if scripts may run in it: its context's id, which only it has. */
+async function checkedDocument(ctx: Ctx, d: TabDebugger, devSites: string[]): Promise<string> {
+  await d.ensureAttached();
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const { frameTree } = await d.send('Page.getFrameTree');
+    const context = d.pageContexts.get(frameTree.frame.id);
+    if (context) {
+      const host = hostnameOf(context.origin);
+      const url = `${frameTree.frame.url}${frameTree.frame.urlFragment ?? ''}`;
+      if (!isDevHost(host, devSites) || await blockedBy(url) || await unapproved(ctx.session, url))
+        throw new ToolError(`JavaScript only runs on localhost and on development sites the owner listed and allowed, not on ${host || 'this page'}. Use read, find, click and type instead.`, 'js_not_allowed');
+      return context.uniqueId;
+    }
+    await sleep(100);
+  }
+  throw new ToolError('The page is still changing, so the code was not run. Try again.', 'stale_page');
+}
+
 export const javascriptTool: ToolFn = async (ctx, args) => {
   const settings = await getSettings();
   if (!settings.allowJavascript)
@@ -70,6 +93,9 @@ export const javascriptTool: ToolFn = async (ctx, args) => {
     throw new ToolError('This page has a password, card or security-code field, so JavaScript is not run on it. Use read, find and click, and ask the owner to sign in.', 'sensitive_field');
   ctx.audit.cls = 1;
   const d = debuggerFor(tabId);
+  // The script is bound to one document, and that document is the one judged here: if the tab has
+  // gone elsewhere by the time the script is sent, it does not run at all.
+  const page = await checkedDocument(ctx, d, settings.devSites);
   let off: () => void = () => {};
   const dialog = new Promise<'dialog'>(resolve => {
     off = d.onEvent(m => {
@@ -82,7 +108,10 @@ export const javascriptTool: ToolFn = async (ctx, args) => {
   let r: any;
   try {
     await beforeInput(tabId, true);
+    if (__HB_TEST__)
+      await testHooks.leaveBeforeScript(tabId);
     const evaluation = d.send('Runtime.evaluate', {
+      uniqueContextId: page,
       expression: code,
       replMode: true,
       awaitPromise: true,
@@ -92,6 +121,10 @@ export const javascriptTool: ToolFn = async (ctx, args) => {
       includeCommandLineAPI: true,
     });
     r = await Promise.race([evaluation, dialog, timeout]);
+  } catch (error: any) {
+    if (/context with specified id|uniqueContextId/i.test(String(error?.message ?? error)))
+      throw new ToolError('The page changed before the code could run, so it was not run. Look at the page again.', 'stale_page');
+    throw error;
   } finally {
     off();
     clearTimeout(timer);
@@ -132,15 +165,9 @@ export const readConsole: ToolFn = async (ctx, args) => {
   const tabId = await useTab(ctx, args, { allowDialog: true });
   const d = existingDebugger(tabId) ?? debuggerFor(tabId);
   await d.ensureAttached().catch(() => {});
-  let re: RegExp | undefined;
-  if (args.pattern) {
-    try {
-      re = new RegExp(String(args.pattern), 'i');
-    } catch (error: any) {
-      throw new ToolError(`pattern is not a valid regular expression: ${error.message}`, 'bad_args');
-    }
-  }
-  let entries = d.console.filter(e => (!args.onlyErrors || e.level === 'error' || e.level === 'exception') && (!re || re.test(e.text) || re.test(e.level)));
+  // Plain words, not a regular expression: one that backtracks would stall the whole extension.
+  const pattern = args.pattern ? String(args.pattern).toLowerCase() : '';
+  let entries = d.console.filter(e => (!args.onlyErrors || e.level === 'error' || e.level === 'exception') && (!pattern || e.text.toLowerCase().includes(pattern) || e.level.includes(pattern)));
   const limit = Math.max(1, Number(args.limit ?? 100));
   entries = entries.slice(-limit);
   if (args.clear) {
@@ -148,7 +175,7 @@ export const readConsole: ToolFn = async (ctx, args) => {
     d.console = d.console.filter(e => !drop.has(e));
   }
   if (!entries.length)
-    return text(`No console messages${args.pattern ? ` matching /${args.pattern}/` : ''}${args.onlyErrors ? ' (errors only)' : ''} in tab ${tabId} since it joined the session or last changed site.`, { messages: [] });
+    return text(`No console messages${args.pattern ? ` containing "${args.pattern}"` : ''}${args.onlyErrors ? ' (errors only)' : ''} in tab ${tabId} since it joined the session or last changed site.`, { messages: [] });
   // Addresses in messages and their sources carry codes too.
   entries = entries.map(e => ({ ...e, text: redactText(e.text), source: e.source && redactText(e.source) }));
   const lines = entries.map(e => `${new Date(e.time).toISOString().slice(11, 23)} [${e.level}] ${e.text.length > 2000 ? e.text.slice(0, 2000) + '…' : e.text}${e.source ? `  (${e.source})` : ''}`);

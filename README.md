@@ -18,7 +18,7 @@
 PairTab is an independent project: it is not the Hermes Browser Extension and not a Nous Research product. Not
 affiliated with Anthropic or Google.
 
-**Public beta**, version 0.9.3. It has been run on macOS. The Linux and Windows support is written and unit tested but
+**Public beta**, version 0.10.0. It has been run on macOS. The Linux and Windows support is written and unit tested but
 **not yet tried on a real Linux or Windows desktop** ([details](docs/install.md#differences-between-systems)).
 
 > [!WARNING]
@@ -120,13 +120,16 @@ More in [Using PairTab](docs/using.md).
 ## Safety in brief
 
 - **Only you approve** actions recognised as buying, paying, sending, publishing, deleting, account and permission
-  changes, and uploads and downloads. There is no agent flag or setting to skip it.
-- **New sites are asked about** once per session by default. Sites you block are never used; there is no built-in block
-  list.
+  changes, uploads and downloads, and every paste of your clipboard with a paste key. There is no agent flag or
+  setting to skip it.
+- **New sites are asked about** once per session by default. Agents cannot open, read or act on sites you block, and
+  their tabs' requests to blocked domains are refused; there is no built-in block list.
 - **Never typed by an agent:** password, payment card and one-time-code fields it recognises.
 - **Stop** on the page, in the side panel, with Alt+Shift+K, or Cancel on Chrome's debugging bar.
-- **Recognition is not complete.** It works from labels and field types (English, some Spanish and Danish), so unusual
-  wording or an icon-only button can slip through.
+- **Recognition is not complete.** It works from labels, dialog text and field types. It knows English words and some
+  Spanish and Danish ones, no other languages, so other wording or an icon-only button can slip through.
+- **JavaScript is not held for approval** on localhost and the development sites you list
+  ([what it can reach](docs/safety.md#limits-you-should-know)).
 - **Commands on your computer** (the terminal and other Hermes tools) follow your own Hermes settings, which PairTab
   never changes. With Hermes' default, `approvals.mode: smart`, or with `off`, some or all commands run without asking.
 - **A terminal gets around all of this.** No rule here contains an agent that has a shell.

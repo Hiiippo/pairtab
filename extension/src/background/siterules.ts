@@ -6,13 +6,57 @@ export function matchesDomain(host: string, domain: string): boolean {
   return host === d || host.endsWith('.' + d);
 }
 
-/** Simple site patterns: "example.com" (and subdomains), "*.example.com", or a full URL prefix. */
-export function matchesPattern(url: string, host: string, pattern: string): boolean {
+/**
+ * An address as written, and as a server would read it: no user name or fragment, and for the second
+ * form the codes spelled out and the path walked.
+ */
+function forms(url: string): string[] {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return [url.toLowerCase()];
+  }
+  const origin = `${u.protocol}//${u.hostname.replace(/\.+$/, '')}${u.port ? `:${u.port}` : ''}`;
+  const spelled = (s: string): string => {
+    for (let i = 0; i < 3; i++) {
+      const next = s.replace(/(%[0-9a-f]{2})+/gi, run => {
+        try {
+          return decodeURIComponent(run);
+        } catch {
+          return run;
+        }
+      });
+      if (next === s)
+        break;
+      s = next;
+    }
+    return s;
+  };
+  const walked: string[] = [];
+  const parts = spelled(u.pathname).replace(/\\/g, '/').split('/');
+  for (const [i, part] of parts.entries()) {
+    if (part === '..')
+      walked.pop();
+    else if (part !== '.' && (part || i === parts.length - 1))
+      walked.push(part);
+  }
+  return [`${origin}${u.pathname}${u.search}`, `${origin}/${walked.join('/')}${spelled(u.search)}`].map(s => s.toLowerCase());
+}
+
+/**
+ * Simple site patterns: "example.com" (and subdomains), "*.example.com", or a full URL prefix. A
+ * prefix matches any way of writing an address under it; with `every`, only if all of them do.
+ */
+export function matchesPattern(url: string, host: string, pattern: string, every = false): boolean {
   const p = pattern.trim().toLowerCase();
   if (!p)
     return false;
-  if (p.includes('://'))
-    return url.toLowerCase().startsWith(p.replace(/\*$/, ''));
+  if (p.includes('://')) {
+    const prefixes = forms(p.replace(/\*$/, ''));
+    const under = (form: string) => prefixes.some(prefix => form.startsWith(prefix));
+    return every ? forms(url).every(under) : forms(url).some(under);
+  }
   return matchesDomain(host, p.replace(/\/.*$/, ''));
 }
 
@@ -28,11 +72,12 @@ export function ruleSpecificity(pattern: string): number {
 }
 
 /** The site rule that decides a URL: the most specific match, or the later one of two equal matches. */
-export function siteRuleFor<R extends { pattern: string }>(url: string, host: string, rules: R[]): R | undefined {
+export function siteRuleFor<R extends { pattern: string; action?: string }>(url: string, host: string, rules: R[]): R | undefined {
   let best: R | undefined;
   let bestScore = -1;
   for (const rule of rules) {
-    if (!matchesPattern(url, host, rule.pattern))
+    // A block or ask rule holds for every spelling of an address; an allow rule only where no spelling leaves it.
+    if (!matchesPattern(url, host, rule.pattern, rule.action === 'allow'))
       continue;
     const score = ruleSpecificity(rule.pattern);
     if (score >= bestScore) {

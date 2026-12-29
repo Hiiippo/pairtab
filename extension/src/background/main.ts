@@ -3,7 +3,7 @@
 import { PROTOCOL_VERSION } from '../../../src/shared/protocol';
 import type { BrowserInfo, ClientToHost, HostToClient, HostToExtension } from '../../../src/shared/protocol';
 import { record, recent } from './activity';
-import { answerQuestion, denySession, pendingQuestions, withdrawAll, type Question } from './approvals';
+import { answerQuestion, denySession, notifyOwner, pendingQuestions, withdrawAll, type Question } from './approvals';
 import { ownerDid } from './audit';
 import { bridge } from './bridge';
 import * as chat from './chat';
@@ -104,6 +104,11 @@ bridge.onMessage((message: HostToExtension) => {
   switch (message.t) {
     case 'host':
       bridge.send({ t: 'info', browser: browserInfo() });
+      break;
+    case 'audit_failed':
+      record({ time: Date.now(), session: '', icon: 'alert', summary: `The audit log could not be written (${String(message.reason).slice(0, 100)}). Actions go on but are not logged`, ok: false });
+      notifyOwner('PairTab cannot write its audit log', 'Check the free disk space. Actions are not being logged.');
+      refreshStatus();
       break;
     case 'open':
       void onOpen(message.cid, message.msg);
@@ -284,6 +289,19 @@ function fromOwner(sender: chrome.runtime.MessageSender): boolean {
   return sender.tab?.id === undefined || !sessions.ownerOf(sender.tab.id);
 }
 
+const overlayTold = new Map<number, number>();
+
+/** The page under an agent took the overlay away: the owner hears it, at most once a minute per tab. */
+function overlayRemoved(tabId: number | undefined): void {
+  const session = tabId === undefined ? undefined : sessions.ownerOf(tabId);
+  if (tabId === undefined || !session || Date.now() - (overlayTold.get(tabId) ?? 0) < 60_000)
+    return;
+  overlayTold.set(tabId, Date.now());
+  record({ time: Date.now(), session: session.title, icon: 'alert', summary: 'The page removed the frame and Stop button. Stop is still in this panel and on Alt+Shift+K', ok: false, tabId });
+  notifyOwner('A page removed PairTab’s Stop button', `${session.title}: stop it from the side panel or with Alt+Shift+K.`);
+  refreshStatus();
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== 'string' || !message.type.startsWith('hb-'))
     return false;
@@ -293,6 +311,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === 'hb-stop') {
       const stopped = await stop(message.sessionId, message.sessionId ? 'the owner pressed Stop' : 'the owner pressed Stop all');
       return stopped ? { ok: true } : UNKNOWN_SESSION;
+    }
+    if (message.type === 'hb-overlay-removed') {
+      overlayRemoved(sender.tab?.id);
+      return { ok: true };
     }
     if (!fromExtensionPage)
       return { ok: false, error: 'not allowed' };

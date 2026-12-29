@@ -128,7 +128,8 @@ export type HostToExtension =
   | { t: 'msg'; cid: number; msg: ClientToHost }
   | { t: 'close'; cid: number }
   | { t: 'chat'; cid: number; msg: ChatFromAgent }
-  | { t: 'chunk'; id: string; i: number; n: number; d: string };
+  | { t: 'chunk'; id: string; i: number; n: number; d: string }
+  | { t: 'audit_failed'; reason: string };
 
 export interface AuditEntry {
   agent: string;

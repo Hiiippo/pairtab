@@ -120,6 +120,8 @@ export class TabDebugger {
   private listeners = new Set<EventListener>();
   disposed = false;
   private contexts = new Map<string, OwnContext>();
+  /** The page's own script context of each frame the tab's session draws, by frame id. */
+  readonly pageContexts = new Map<string, { id: number; uniqueId: string; origin: string }>();
   private watchingFrames = false;
   private frameSetup: Promise<unknown>[] = [];
 
@@ -290,6 +292,8 @@ export class TabDebugger {
 
   /** Bookkeeping for frames. Returns true when the event is from a frame's own session. */
   private trackFrames(method: string, params: any, sessionId: string | undefined): boolean {
+    if (sessionId === undefined)
+      this.trackPageContexts(method, params);
     if (method === 'Runtime.executionContextCreated') {
       const c = params.context ?? {};
       if (c.origin === `chrome-extension://${chrome.runtime.id}` && c.auxData?.frameId)
@@ -310,6 +314,21 @@ export class TabDebugger {
     }
     // Everything else in this file (logs, dialogs, navigation) is about the tab's own session.
     return sessionId !== undefined;
+  }
+
+  private trackPageContexts(method: string, params: any): void {
+    if (method === 'Runtime.executionContextCreated') {
+      const c = params.context ?? {};
+      if (c.auxData?.isDefault && c.auxData.frameId && c.uniqueId)
+        this.pageContexts.set(c.auxData.frameId, { id: c.id, uniqueId: c.uniqueId, origin: String(c.origin ?? '') });
+    } else if (method === 'Runtime.executionContextDestroyed') {
+      for (const [frameId, c] of this.pageContexts) {
+        if (c.id === params.executionContextId)
+          this.pageContexts.delete(frameId);
+      }
+    } else if (method === 'Runtime.executionContextsCleared') {
+      this.pageContexts.clear();
+    }
   }
 
   handleEvent(method: string, params: any, sessionId?: string): void {
@@ -432,6 +451,7 @@ export class TabDebugger {
     this.attached = false;
     this.dialog = undefined;
     this.contexts.clear();
+    this.pageContexts.clear();
     this.frameSetup = [];
     this.watchingFrames = false;
   }

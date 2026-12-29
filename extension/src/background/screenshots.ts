@@ -109,8 +109,24 @@ export async function capture(tabId: number, options: CaptureOptions): Promise<{
 /** A capture still unanswered after this long is waiting for a frame. */
 const STALL_MS = 2_000;
 
-/** Test builds only: the next capture's first request never answers. */
-export const testHooks = { stallCapture: false };
+/** Test builds only: the next capture's first request never answers; the tab leaves before the next script. */
+export const testHooks = {
+  stallCapture: false,
+  leaveTo: '',
+  async leaveBeforeScript(tabId: number): Promise<void> {
+    const url = this.leaveTo;
+    if (!url)
+      return;
+    this.leaveTo = '';
+    await chrome.tabs.update(tabId, { url });
+    for (let i = 0; i < 100; i++) {
+      await new Promise(r => setTimeout(r, 50));
+      const tab = await chrome.tabs.get(tabId);
+      if (tab.status === 'complete' && tab.url === url)
+        return;
+    }
+  },
+};
 
 /**
  * A hidden tab draws only when something on the page changes, and on Linux and Windows a capture of

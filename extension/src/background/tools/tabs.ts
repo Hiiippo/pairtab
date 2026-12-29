@@ -1,10 +1,10 @@
 import { debuggerFor, existingDebugger } from '../cdp';
 import { arm } from '../newtabs';
 import { blockedBy, checkRisk, checkSite } from '../policy';
-import { sessions } from '../sessions';
+import { sessions, type Session } from '../sessions';
 import { assertNotHeld } from '../signin';
 import { hostnameOf, isRestrictedUrl, redactUrl, sleep, text, ToolError } from '../util';
-import { normalizeUrl, tabLine, useTab, visibleTab, waitForLoad, type ToolFn } from './common';
+import { dialogWords, normalizeUrl, shownTab, tabLine, useTab, waitForLoad, type ToolFn } from './common';
 
 async function sessionTabs(ctx: Parameters<ToolFn>[0]): Promise<chrome.tabs.Tab[]> {
   const tabs = await Promise.all([...ctx.session.tabs].map(id => chrome.tabs.get(id).catch(() => undefined)));
@@ -20,7 +20,7 @@ export const tabsContext: ToolFn = async (ctx, args) => {
     created = true;
   }
   const s = ctx.session;
-  tabs = await Promise.all(tabs.map(visibleTab).map(async t =>
+  tabs = await Promise.all((await Promise.all(tabs.map(t => shownTab(ctx.session, t)))).map(async t =>
     await blockedBy(t.url ?? '') ? { ...t, title: '(blocked site)', url: `${hostnameOf(t.url)} (blocked)` } : t));
   const head = `Session "${s.title}" (tab group "${sessions.lookFor(s)[0]}")${s.stopped ? ` — STOPPED: ${s.stopped}` : ''}.`;
   const sharing = !s.conversation ? '' : s.shared !== undefined ? `\nTab ${s.shared} is the owner's own tab, shared with you.`
@@ -48,7 +48,7 @@ export const tabsCreate: ToolFn = async (ctx, args) => {
   ctx.effect = { tabId: tab.id };
   if (url)
     await waitForLoad(tab.id!, 20_000);
-  const fresh = visibleTab(await chrome.tabs.get(tab.id!).catch(() => tab));
+  const fresh = await shownTab(ctx.session, await chrome.tabs.get(tab.id!).catch(() => tab));
   return text(`Created tab ${tab.id} in group "${ctx.session.title}"${url ? `: "${fresh.title}" ${fresh.url}` : ''}. It is now the current tab.`, { tabId: tab.id, url: fresh.url, title: fresh.title });
 };
 
@@ -117,7 +117,7 @@ export const navigate: ToolFn = async (ctx, args) => {
   const d = isRestrictedUrl(before.url) ? undefined : debuggerFor(tabId);
   if (d?.dialog && d.dialog.type !== 'beforeunload') {
     // A blocked site's dialog text is page content too.
-    const words = await blockedBy(before.url ?? '') ? '' : `: "${d.dialog.message}"`;
+    const words = await dialogWords(ctx.session, tabId, d.dialog.message);
     throw new ToolError(`A JavaScript ${d.dialog.type} dialog is open${words}. Answer it with dialog first.`, 'dialog_open');
   }
 
@@ -141,7 +141,7 @@ export const navigate: ToolFn = async (ctx, args) => {
       await chrome.tabs.goForward(tabId);
     }
     await waitForLoad(tabId, 20_000);
-    return await describeArrival(tabId, before.url);
+    return await describeArrival(ctx.session, tabId, before.url);
   }
 
   const url = normalizeUrl(args.url);
@@ -177,7 +177,7 @@ export const navigate: ToolFn = async (ctx, args) => {
         // A redirect met a block rule. The blocked page is on its way into the tab.
         for (let i = 0; i < 60 && !(await chrome.tabs.get(tabId)).url?.startsWith(chrome.runtime.getURL('ui/blocked.html')); i++)
           await sleep(50);
-        await describeArrival(tabId, before.url);
+        await describeArrival(ctx.session, tabId, before.url);
       }
       if (result?.errorText && result.errorText !== 'net::ERR_ABORTED')
         throw new ToolError(`Could not load ${url}: ${result.errorText}.`, 'load_failed');
@@ -186,22 +186,23 @@ export const navigate: ToolFn = async (ctx, args) => {
     off?.();
   }
   const state = await waitForLoad(tabId, 30_000);
-  return await describeArrival(tabId, before.url, state === 'timeout');
+  return await describeArrival(ctx.session, tabId, before.url, state === 'timeout');
 };
 
-async function describeArrival(tabId: number, beforeUrl: string | undefined, slow = false): Promise<ReturnType<ToolFn> extends Promise<infer R> ? R : never> {
+async function describeArrival(session: Session, tabId: number, beforeUrl: string | undefined, slow = false): Promise<ReturnType<ToolFn> extends Promise<infer R> ? R : never> {
   const tab = await chrome.tabs.get(tabId);
   const url = tab.url || tab.pendingUrl || '';
   if (url.startsWith(chrome.runtime.getURL('ui/blocked.html')) || await blockedBy(url))
     throw new ToolError('That site is blocked for agents (a redirect led to a blocked site). Do not try to reach it another way.', 'blocked_site');
-  const shown = visibleTab(tab);
+  const shown = await shownTab(session, tab);
+  const address = shown.url ?? '';
   const notes: string[] = [];
   if (slow)
     notes.push('The page is still loading.');
   const d = existingDebugger(tabId);
   if (d?.dialog)
-    notes.push(`A JavaScript ${d.dialog.type} dialog is open: "${d.dialog.message}". Answer it with dialog.`);
-  return text(`Tab ${tabId} is at ${redactUrl(url)}${shown.title ? ` — "${shown.title}"` : ''}.${beforeUrl && hostnameOf(beforeUrl) !== hostnameOf(url) ? '' : ''}${notes.length ? ' ' + notes.join(' ') : ''}`, { tabId, url: redactUrl(url), title: shown.title });
+    notes.push(`A JavaScript ${d.dialog.type} dialog is open${await dialogWords(session, tabId, d.dialog.message)}. Answer it with dialog.`);
+  return text(`Tab ${tabId} is at ${address}${shown.title ? ` — "${shown.title}"` : ''}.${beforeUrl && hostnameOf(beforeUrl) !== hostnameOf(url) ? '' : ''}${notes.length ? ' ' + notes.join(' ') : ''}`, { tabId, url: address, title: shown.title });
 }
 
 export const resizeWindow: ToolFn = async (ctx, args) => {
@@ -242,17 +243,18 @@ export const handleDialog: ToolFn = async (ctx, args) => {
     return text('No JavaScript dialog is open in this tab.');
   const info = d.dialog;
   const blocked = !!await blockedBy((await chrome.tabs.get(tabId)).url ?? '');
-  // Accepting "Delete all files?" is the delete.
+  // Accepting "Delete all files?" is the delete. Unapproved sites are asked about before that too.
   if (args.accept && info.type !== 'alert') {
     await checkRisk(ctx, async () => ({ text: d.dialog?.message ?? '', role: d.dialog?.type ?? '' }), 'accept the dialog');
     // Also the same words again are another dialog: only the one that was asked about is accepted.
     if (d.dialog !== info)
       throw new ToolError('The dialog changed while waiting for approval, so nothing was done. Look at the page again.', 'stale_approval');
   }
+  const words = await dialogWords(ctx.session, tabId, info.message);
   await d.send('Page.handleJavaScriptDialog', { accept: !!args.accept, promptText: typeof args.promptText === 'string' ? args.promptText : undefined });
   d.dialog = undefined;
   await sleep(100);
-  return text(blocked ? 'Dismissed the dialog of a blocked site.' : `${args.accept ? 'Accepted' : 'Dismissed'} the ${info.type} dialog "${info.message}".`);
+  return text(blocked ? 'Dismissed the dialog of a blocked site.' : `${args.accept ? 'Accepted' : 'Dismissed'} the ${info.type} dialog${words.replace(/^:/, '')}.`);
 };
 
 

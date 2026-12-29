@@ -49,7 +49,7 @@ SCHEMA = {
                 "region": {"type": "array", "items": {"type": "number"}, "description": "zoom: [x0, y0, x1, y1]."},
                 "seconds": {"type": "number"}, "gone": {"type": "boolean"},
                 "width": {"type": "integer"}, "height": {"type": "integer"},
-                "pattern": {"type": "string", "description": "console / network: filter."},
+                "pattern": {"type": "string", "description": "console / network: only entries containing this text (not a regular expression)."},
                 "errors_only": {"type": "boolean"},
                 "paths": {"type": "array", "items": {"type": "string"}},
                 "accept": {"type": "boolean"},
@@ -203,6 +203,11 @@ def run(args: dict, bridge: Bridge, *, task: str, attended: bool, vision: bool, 
                 for tool, call_args in plan(item, upload_dirs):
                     results.append(send(tool, call_args))
                     if results[-1].get("isError"):
+                        break
+                    # `type` with a ref: the field was to be clicked first, and something lay on it.
+                    if name == "type" and call_args.get("ref") and (results[-1].get("structured") or {}).get("covered"):
+                        results.append({"isError": True, "content": [{"type": "text", "text":
+                            "Error: Something was on top of the field, so nothing was typed. Look at the page again."}]})
                         break
             if name == "screenshot" and not vision and not results[-1].get("isError"):
                 tab = {"tabId": item["tab"]} if item.get("tab") is not None else {}

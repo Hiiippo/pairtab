@@ -65,6 +65,19 @@ class ToolTest(unittest.TestCase):
         run([{"action": "text"}, {"action": "click", "ref": "ref_1"}, {"action": "open", "url": "a.test"}], fake)
         self.assertEqual([c[3] for c in fake.calls], [True, False, False])
 
+    def test_type_with_a_ref_stops_when_something_lay_on_the_field(self):
+        class Covered(FakeBridge):
+            def call(self, name, args, ctx, interrupted=None, repeatable=False):
+                out = super().call(name, args, ctx, interrupted, repeatable)
+                if args.get("action") == "left_click":
+                    out["structured"] = {"covered": True}
+                return out
+        fake = Covered()
+        out = json.loads(run([{"action": "type", "ref": "ref_1", "text": "x"}], fake))
+        self.assertFalse(out["ok"])
+        self.assertEqual([c[1]["action"] for c in fake.calls], ["left_click"])
+        self.assertIn("nothing was typed", out["log"][-1])
+
     def test_screenshot_is_an_image_for_vision_and_text_without(self):
         seen = run([{"action": "screenshot"}], FakeBridge(image=True))
         self.assertTrue(seen["_multimodal"])

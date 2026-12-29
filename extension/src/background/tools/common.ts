@@ -4,7 +4,7 @@ import { dialogError } from '../input';
 import type { Session } from '../sessions';
 import { sessions } from '../sessions';
 import { assertNotHeld, holdOn, takeOutcome } from '../signin';
-import { blockedBy, checkSite } from '../policy';
+import { blockedBy, checkSite, unapproved } from '../policy';
 import { hostnameOf, isRestrictedUrl, redactText, redactUrl, sleep, ToolError } from '../util';
 
 export interface Ctx {
@@ -79,7 +79,7 @@ export async function waitForLoad(tabId: number, timeoutMs = 15_000): Promise<'c
 }
 
 /** After an action: if it started a navigation, wait for it (briefly) so the next read sees the new page. */
-export async function settleAfterAction(tabId: number, beforeUrl: string | undefined): Promise<string> {
+export async function settleAfterAction(session: Session, tabId: number, beforeUrl: string | undefined): Promise<string> {
   await sleep(80);
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
   if (!tab)
@@ -88,11 +88,28 @@ export async function settleAfterAction(tabId: number, beforeUrl: string | undef
     const state = await waitForLoad(tabId, 10_000);
     const after = await chrome.tabs.get(tabId).catch(() => undefined);
     if (after && after.url !== beforeUrl)
-      return ` The page navigated to ${redactUrl(after.url ?? '')}${state === 'timeout' ? ' (still loading)' : ''}.`;
+      return ` The page navigated to ${(await shownTab(session, after)).url ?? ''}${state === 'timeout' ? ' (still loading)' : ''}.`;
   } else if (tab.url !== beforeUrl) {
-    return ` The URL changed to ${redactUrl(tab.url ?? '')}.`;
+    return ` The URL changed to ${(await shownTab(session, tab)).url ?? ''}.`;
   }
   return '';
+}
+
+/** What a dialog says, unless it belongs to a site the agent may not read. */
+export async function dialogWords(session: Session, tabId: number, message: string | undefined): Promise<string> {
+  const url = (await chrome.tabs.get(tabId).catch(() => undefined))?.url ?? '';
+  return await blockedBy(url) || await unapproved(session, url) ? '' : `: \"${message ?? ''}\"`;
+}
+
+/**
+ * A tab as this session may see it. The request for a page is sent before anyone can be asked, so a
+ * site still waiting for the owner's yes shows its name and nothing more.
+ */
+export async function shownTab(session: Session, tab: chrome.tabs.Tab): Promise<chrome.tabs.Tab> {
+  const url = tab.url || tab.pendingUrl || '';
+  if (tab.id !== undefined && !holdOn(tab.id) && await unapproved(session, url))
+    return { ...tab, title: '(not allowed yet)', url: `${new URL(url).origin}/ (the rest is withheld until the owner allows this site)`, pendingUrl: undefined };
+  return visibleTab(tab);
 }
 
 /** What an agent may know about a tab: no codes from its address, and while the owner signs in, less. */

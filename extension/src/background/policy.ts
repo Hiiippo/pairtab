@@ -5,6 +5,7 @@ import { askOwner, type Ask } from './approvals';
 import { ownerDid } from './audit';
 import type { Hop } from './delivery';
 import { showDenied } from './indicator';
+import { frames } from './page';
 import { classifyRisk } from './risk';
 import type { Session } from './sessions';
 import { sessions } from './sessions';
@@ -25,24 +26,39 @@ export async function blockedBy(url: string): Promise<Block | null> {
   return rule?.action === 'block' ? { category: 'rule', label: 'blocked by your site rules', domain: rule.pattern } : null;
 }
 
+/** A site under "ask first" that the owner has not allowed this conversation. */
+export async function unapproved(session: Session, url: string): Promise<boolean> {
+  const host = hostnameOf(url);
+  if (!host || !/^https?:/i.test(url.trim()) || session.approvedSites.has(host))
+    return false;
+  const settings = await getSettings();
+  return (siteRuleFor(url, host, settings.siteRules)?.action ?? settings.sitePolicy) === 'ask';
+}
+
+/** The address as the site question words it, when there is more to it than the site: it goes along. */
+function addressShown(url: string): string | undefined {
+  const u = new URL(url);
+  if (!u.search && !u.hash && u.pathname.length <= 24)
+    return undefined;
+  return u.href.length <= 300 ? u.href : `${u.href.slice(0, 200)} … ${u.href.slice(-60)} (${u.href.length} characters)`;
+}
+
 /** Checks a URL before an agent opens it. Throws when the site is blocked or the owner says no. */
 export async function checkSite(session: Session, url: string): Promise<void> {
   const block = await blockedBy(url);
   if (block) {
     throw new ToolError(`${hostnameOf(url)} is blocked for agents (${block.label}). Only the owner can change this; do not try to reach it another way.`, 'blocked_site');
   }
+  if (!await unapproved(session, url))
+    return;
   const host = hostnameOf(url);
-  if (!host || !/^https?:/i.test(url.trim()))
-    return;
   const settings = await getSettings();
-  const action = siteRuleFor(url, host, settings.siteRules)?.action ?? settings.sitePolicy;
-  if (action !== 'ask' || session.approvedSites.has(host))
-    return;
+  const address = addressShown(url);
   const answer = await askOwner(session, {
     kind: 'site',
     icon: 'navigate',
     title: `Let ${session.title} use ${host}?`,
-    what: ['Open ', { b: new URL(url).origin }, '. It will be able to read and act on this site in its own tabs.'],
+    what: ['Open ', { b: address ?? new URL(url).origin }, '. It will be able to read and act on this site in its own tabs.'],
     where: new URL(url).hostname,
     log: `use ${host}`,
     buttons: [['once', 'Allow for this session'], ['always', 'Always allow'], ['deny', 'Deny']],
@@ -80,6 +96,10 @@ export interface RiskTarget {
   toggles?: boolean;
   /** Which element, in which frame and document. */
   key?: string;
+  /** The frame the input goes to. */
+  frameId?: number;
+  /** For a control in a dialog: what the dialog says. Judged like the control's own words. */
+  dialog?: string;
   /** A password, card or code field. */
   sensitive?: boolean;
   /** The frames that lead to a point's target, so input can be sent to the one judged. */
@@ -91,7 +111,7 @@ export interface RiskTarget {
 /** What the owner approved in this call, so the second press of a double click does not ask again. */
 export type Approved = Set<string>;
 
-const identityOf = (t: RiskTarget) => JSON.stringify([t.key, t.role, t.text, t.context ?? '', t.facts ?? '']);
+const identityOf = (t: RiskTarget) => JSON.stringify([t.key, t.role, t.text, t.context ?? '', t.facts ?? '', t.dialog ?? '']);
 
 /** Refused without a question: a question that cannot say what it is about protects nothing. */
 function unclear(ctx: Ctx, why: string): ToolError {
@@ -110,13 +130,14 @@ export async function checkRisk(ctx: Ctx, readTarget: () => Promise<RiskTarget>,
   const target = await readTarget();
   if (target.unreadable)
     throw unclear(ctx, 'what would receive this input cannot be checked.');
-  const risk = classifyRisk(target.text);
+  const own = classifyRisk(target.text);
+  const risk = own ?? (target.dialog ? classifyRisk(target.dialog) : null);
   const identity = identityOf(target);
   if (!risk || approved?.has(identity))
     return target;
   const label = (target.name || target.text || 'unknown element').slice(0, 80);
   // Held for something the page says about it beyond its name, such as an id: say what that is.
-  const marked = target.name && !classifyRisk(target.name) ? risk.matched : '';
+  const marked = own && target.name && !classifyRisk(target.name) ? risk.matched : '';
   ctx.audit.label = label;
   if (target.unclear)
     throw unclear(ctx, `“${label}” looks sensitive and cannot be told apart from another control with the same name.`);
@@ -131,7 +152,7 @@ export async function checkRisk(ctx: Ctx, readTarget: () => Promise<RiskTarget>,
     title: `Allow ${ctx.session.title} to ${risk.verb}?`,
     what: [`${what[0].toUpperCase()}${what.slice(1)} `, { b: `“${label}”` }, ...(marked ? [' (the page marks it ', { b: `“${marked}”` }, ')'] : []), ...(around ? [' in ', { b: `“${around}”` }] : [])],
     fields: target.fields,
-    where: await currentHost(ctx.session),
+    where: await whereOf(tabId, target.frameId),
     log: risk.verb,
     tabId,
     target: point,
@@ -142,6 +163,52 @@ export async function checkRisk(ctx: Ctx, readTarget: () => Promise<RiskTarget>,
     throw new ToolError('The page changed while waiting for approval, so nothing was done. Look at the page again.', 'stale_approval');
   approved?.add(identity);
   return again;
+}
+
+/**
+ * Pasting puts the owner's clipboard, which the agent cannot otherwise see, into the page. It is
+ * asked about every time, whatever the field is called, and goes ahead only into the same element.
+ */
+export async function askPaste(ctx: Ctx, readTarget: () => Promise<RiskTarget & { into?: string }>): Promise<RiskTarget> {
+  const target = await readTarget();
+  if (target.unreadable)
+    throw unclear(ctx, 'where this would be pasted cannot be checked.');
+  const identity = identityOf(target);
+  const tabId = ctx.effect?.tabId ?? ctx.session.currentTabId;
+  const urlNow = async () => tabId === undefined ? undefined : (await chrome.tabs.get(tabId).catch(() => undefined))?.url;
+  const before = await urlNow();
+  const into = (target.into || 'what has the focus').slice(0, 80);
+  ctx.audit.label = 'paste the clipboard';
+  await approve(ctx, {
+    kind: 'action',
+    icon: 'alert',
+    title: `Allow ${ctx.session.title} to paste your clipboard?`,
+    what: ['Paste what is on your clipboard into ', { b: into }, '. The agent can then read it there.'],
+    where: await whereOf(tabId, target.frameId),
+    log: 'paste your clipboard',
+    tabId,
+    target: 'focus',
+  }, 'paste the clipboard');
+  const again = await readTarget().catch(() => undefined);
+  if (!again || identityOf(again) !== identity || await urlNow() !== before)
+    throw new ToolError('The page changed while waiting for approval, so nothing was pasted. Look at the page again.', 'stale_approval');
+  return again;
+}
+
+/** The site an input goes to, naming the frame's too when it is another one. */
+async function whereOf(tabId: number | undefined, frameId: number | undefined): Promise<string> {
+  const tab = tabId === undefined ? undefined : await chrome.tabs.get(tabId).catch(() => undefined);
+  const top = hostnameOf(tab?.url) || 'this page';
+  if (tabId === undefined || !frameId)
+    return top;
+  const all = await frames(tabId);
+  // A blank or generated frame has no address of its own: the nearest one above it that has.
+  for (let f = all.find(x => x.frameId === frameId); f && f.frameId !== 0; f = all.find(x => x.frameId === f!.parentFrameId)) {
+    const inner = hostnameOf(f.url);
+    if (inner)
+      return inner === top ? top : `${inner} (a frame on ${top})`;
+  }
+  return top;
 }
 
 export async function askUpload(ctx: Ctx, tabId: number, frameUrl: string | undefined, files: Array<{ name: string; folder?: string }>, input: string): Promise<void> {
@@ -169,13 +236,6 @@ async function approve(ctx: Ctx, ask: Omit<Ask, 'buttons'>, label: string): Prom
     throw new ToolError(`The owner did not allow this action ("${label}"). Do not try another way.`, 'action_denied');
 }
 
-async function currentHost(session: Session): Promise<string> {
-  if (session.currentTabId === undefined)
-    return 'this page';
-  const tab = await chrome.tabs.get(session.currentTabId).catch(() => undefined);
-  return hostnameOf(tab?.url) || 'this page';
-}
-
 // ── network-level blocking for agent tabs ──
 // declarativeNetRequest session rules with a tabIds condition, so links, redirects and form posts
 // in agent tabs are stopped too, not only the navigate tool. The user's own tabs are not affected.
@@ -197,6 +257,8 @@ export function updateBlockRules(tabIds: number[]): Promise<void> {
 
 type DnrRule = chrome.declarativeNetRequest.Rule;
 const { RuleActionType, ResourceType } = chrome.declarativeNetRequest;
+/** Pages, frames and everything they request: pictures, scripts, fetches, sockets. */
+const ALL_TYPES = Object.values(ResourceType);
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const domainOf = (pattern: string) => pattern.replace(/^\*\./, '').replace(/\/.*$/, '');
@@ -213,11 +275,11 @@ export async function buildBlockRules(tabIds: number[]): Promise<DnrRule[]> {
     rules.push({
       id: 0, priority,
       action: { type: RuleActionType.BLOCK },
-      condition: { ...condition, ...(condition.requestDomains ? {} : { regexFilter }), tabIds, resourceTypes: [ResourceType.MAIN_FRAME, ResourceType.SUB_FRAME] },
+      condition: { ...condition, ...(condition.requestDomains ? {} : { regexFilter }), tabIds, resourceTypes: ALL_TYPES },
     });
   };
   const allow = (priority: number, condition: Omit<chrome.declarativeNetRequest.RuleCondition, 'tabIds' | 'resourceTypes'>) => {
-    rules.push({ id: 0, priority, action: { type: RuleActionType.ALLOW }, condition: { ...condition, tabIds, resourceTypes: [ResourceType.MAIN_FRAME, ResourceType.SUB_FRAME] } });
+    rules.push({ id: 0, priority, action: { type: RuleActionType.ALLOW }, condition: { ...condition, tabIds, resourceTypes: ALL_TYPES } });
   };
 
   // Your rules, grouped by priority. allow and ask both let the page load (ask is asked by the next tool call).
@@ -231,8 +293,9 @@ export async function buildBlockRules(tabIds: number[]): Promise<DnrRule[]> {
       if (!/^[\x21-\x7e]+$/.test(prefix))
         continue;
       const regex = `^${escapeRegex(prefix)}.*$`;
+      // The same address written with a user name is the same address.
       if (action === 'block')
-        block(priority, {}, regex);
+        block(priority, {}, regex.replace('://', '://([^/?#]*@)?'));
       else
         allow(priority, { regexFilter: regex });
       continue;

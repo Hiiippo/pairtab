@@ -84,13 +84,13 @@ describe('first-run notice', () => {
     await gate('accept');
     await waitFor(async () => (await panel.evaluate('document.getElementById("panel").hidden')) === false, { message: 'the normal panel' });
     const { notice } = await panel.evaluate('chrome.storage.local.get("notice")');
-    assert.equal(notice.accepted, 3);
+    assert.equal(notice.accepted, 4);
     assert.ok(notice.at > 0);
     assert.match(textOf(await a.call('tab_new', { url: server.url('/index.html') })), /Fixture home/);
   });
 
   test('a changed version or an unreadable record is asked again', async () => {
-    for (const notice of [{ accepted: 0, at: 1 }, { accepted: 1, at: 1 }, { accepted: 2, at: 1 }, 'garbage']) {
+    for (const notice of [{ accepted: 0, at: 1 }, { accepted: 1, at: 1 }, { accepted: 2, at: 1 }, { accepted: 3, at: 1 }, 'garbage']) {
       await panel.evaluate(`chrome.storage.local.set({ notice: ${JSON.stringify(notice)} })`);
       await sleep(300);
       assert.match(textOf(await a.raw('page_text', {})), /accept the notice first/);

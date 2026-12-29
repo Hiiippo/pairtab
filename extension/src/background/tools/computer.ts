@@ -7,11 +7,11 @@ import type { Hop } from '../delivery';
 import { click, drag, hover, parseModifiers, pressChord, resolveChord, typeText, wheel } from '../input';
 import { beforeInput } from '../newtabs';
 import { callFrame, ensureAgent, frames, parseRef, resolveRefPoint } from '../page';
-import { askUpload, checkRisk, type Approved, type RiskTarget } from '../policy';
+import { askPaste, askUpload, checkRisk, type Approved, type RiskTarget } from '../policy';
 import { capture, currentFrame, frameFor, fromCss, rememberShot, resizeImage, screenshot, toCss, viewport, type Frame } from '../screenshots';
 import { getSettings } from '../settings';
 import { result, sleep, text, ToolError } from '../util';
-import { checkContinue, settleAfterAction, useTab, type Ctx, type ToolFn } from './common';
+import { checkContinue, dialogWords, settleAfterAction, useTab, type Ctx, type ToolFn } from './common';
 
 interface Point { x: number; y: number; desc?: string; covered?: string; frame: Frame; shown: [number, number] }
 
@@ -20,7 +20,8 @@ async function targetPoint(ctx: Ctx, tabId: number, args: Record<string, any>, k
   if (key === 'coordinate' && args.ref) {
     const p = await resolveRefPoint(tabId, args.ref, scroll);
     if (!p.inViewport)
-      throw new ToolError(scroll ? `${args.ref} (${p.desc}) could not be scrolled into view.`
+      throw new ToolError(args.action === 'scroll' ? `${args.ref} (${p.desc}) is not in view, so a scroll there would turn something else. Bring it into view with scroll_to first.`
+        : scroll ? `${args.ref} (${p.desc}) could not be scrolled into view.`
         : `${args.ref} (${p.desc}) is not in view, and scrolling now would move what is at the start point. Scroll until both are visible, then take the start point from a new screenshot.`, 'not_visible');
     return { x: p.x, y: p.y, desc: `${p.desc} [${parseRef(args.ref).ref}]`, covered: p.covered, frame, shown: fromCss(frame, p.x, p.y) };
   }
@@ -186,11 +187,11 @@ async function doClick(ctx: Ctx, args: Record<string, any>, action: string) {
     notes.push(`Note: ${point.covered} was on top of the element, so it may have received the click instead.`);
   const d = debuggerFor(tabId);
   if (r.dialog || d.dialog)
-    notes.push(`A JavaScript ${d.dialog?.type ?? ''} dialog opened: "${d.dialog?.message ?? ''}". Answer it with dialog.`);
+    notes.push(`A JavaScript ${d.dialog?.type ?? ''} dialog opened${await dialogWords(ctx.session, tabId, d.dialog?.message)}. Answer it with dialog.`);
   else
-    notes.push((await settleAfterAction(tabId, before)).trim());
+    notes.push((await settleAfterAction(ctx.session, tabId, before)).trim());
   const verb = { left_click: 'Clicked', right_click: 'Right-clicked', double_click: 'Double-clicked', triple_click: 'Triple-clicked' }[action];
-  return text(`${verb} ${what ? what + ' ' : ''}at (${point.shown[0]}, ${point.shown[1]}).${notes.filter(Boolean).length ? ' ' + notes.filter(Boolean).join(' ') : ''}`);
+  return text(`${verb} ${what ? what + ' ' : ''}at (${point.shown[0]}, ${point.shown[1]}).${notes.filter(Boolean).length ? ' ' + notes.filter(Boolean).join(' ') : ''}`, { covered: !!point.covered });
 }
 
 async function doHover(ctx: Ctx, args: Record<string, any>) {
@@ -241,7 +242,7 @@ async function doDrag(ctx: Ctx, args: Record<string, any>) {
     ctx.effect = { tabId, x: from.x, y: from.y, x2: to.x, y2: to.y, kind: 'drag' };
     const approved: Approved = new Set();
     const start = pointGate(ctx, tabId, from, 'press and drag', approved);
-    const end = pointGate(ctx, tabId, to, 'drop onto', approved);
+    const end = pointGate(ctx, tabId, to, 'drop onto', approved, args.ref);
     // Dragged text must not land in a password, card or code field.
     const endChecked = async () => {
       const target = await end();
@@ -300,6 +301,24 @@ async function keyGate(ctx: Ctx, tabId: number, key: string, what: string): Prom
   await beforeInput(tabId);
   await stillFocused(tabId, target);
 }
+
+/**
+ * The check directly before a paste: the owner is always asked, then the focus is checked again.
+ */
+async function pasteGate(ctx: Ctx, tabId: number): Promise<void> {
+  const target = await askPaste(ctx, async () => {
+    const read = await focusTarget(tabId, ' ');
+    const at = read.focus?.[read.focus.length - 1];
+    const info = at && await callFrame<{ focused: string }>(tabId, at.frameId, 'info').catch(() => undefined);
+    return { ...read, into: info?.focused.replace(/ \[ref_\w+\]$/, '') };
+  });
+  await beforeInput(tabId);
+  await stillFocused(tabId, target);
+}
+
+/** The keys that put the clipboard into a page, however they are spelled. */
+const pastes = (def: { key: string; keyCode: number }, mods: string[]) =>
+  def.keyCode === 86 && (mods.includes('Control') || mods.includes('Meta')) || def.key === 'Insert' && mods.includes('Shift');
 
 async function focusedInfo(tabId: number): Promise<{ focused: string; url: string }> {
   try {
@@ -399,9 +418,11 @@ async function doKey(ctx: Ctx, args: Record<string, any>) {
           // A letter or space in a focused list picks a choice by itself.
           if (key.length === 1 && !mods.includes('Control') && !mods.includes('Meta'))
             await refuseTypeAhead(tabId);
+          if (pastes(def, mods))
+            await pasteGate(ctx, tabId);
           // Enter or Space with any modifier (ctrl+Enter sends in many apps), judged by what has
           // focus right before this press. Each press is allowed once.
-          if (key === 'Enter' || key === ' ')
+          else if (key === 'Enter' || key === ' ')
             await keyGate(ctx, tabId, key, `press ${chord} on`);
           // On a radio or a select these pick another value.
           else if (/^(Arrow(Up|Down|Left|Right)|Home|End|PageUp|PageDown)$/.test(key))
@@ -416,7 +437,7 @@ async function doKey(ctx: Ctx, args: Record<string, any>) {
   if (blocked)
     throw refused();
   const d = debuggerFor(tabId);
-  const after = d.dialog ? ` A JavaScript ${d.dialog.type} dialog opened: "${d.dialog.message}". Answer it with dialog.` : await settleAfterAction(tabId, before);
+  const after = d.dialog ? ` A JavaScript ${d.dialog.type} dialog opened${await dialogWords(ctx.session, tabId, d.dialog.message)}. Answer it with dialog.` : await settleAfterAction(ctx.session, tabId, before);
   return text(`Pressed ${keys}${repeat > 1 ? ` ${repeat} times` : ''}.${after}`);
 }
 
@@ -425,10 +446,10 @@ async function doScroll(ctx: Ctx, args: Record<string, any>) {
   const frame = await currentFrame(ctx.session, tabId);
   let x = frame.cssWidth / 2;
   let y = frame.cssHeight / 2;
+  let element: Point | undefined;
   if (args.ref) {
-    const p = await resolveRefPoint(tabId, args.ref, false);
-    x = p.x;
-    y = p.y;
+    element = await targetPoint(ctx, tabId, args, 'coordinate', false);
+    ({ x, y } = element);
   } else if (args.coordinate !== undefined) {
     ({ x, y } = toCss(frame, args.coordinate));
   }
@@ -438,10 +459,28 @@ async function doScroll(ctx: Ctx, args: Record<string, any>) {
   const [dx, dy] = direction === 'up' ? [0, -delta] : direction === 'down' ? [0, delta] : direction === 'left' ? [-delta, 0] : direction === 'right' ? [delta, 0] : [NaN, NaN];
   if (Number.isNaN(dx))
     throw new ToolError('scroll_direction must be up, down, left or right.', 'bad_args');
-  await ensureAgent(tabId, [0]).catch(() => {});
+  await ensureAgent(tabId, args.ref ? undefined : [0]).catch(() => {});
   const before = await callFrame<{ scrollX: number; scrollY: number }>(tabId, 0, 'info').catch(() => undefined);
-  void moveCursor(tabId, x, y);
-  await wheel(tabId, x, y, dx, dy);
+  // An element that moved before the wheel turned is found again, as for a click.
+  for (let attempt = 1; ; attempt++) {
+    void moveCursor(tabId, x, y);
+    const point = element;
+    try {
+      await wheel(tabId, x, y, dx, dy, point && (async () => {
+        const { route } = await look(tabId, point);
+        await passClicks(tabId, true);
+        await assertStillOnRef(tabId, point, args.ref, route, 'scrolled');
+      })).finally(() => void passClicks(tabId, false));
+      break;
+    } catch (error: any) {
+      if (error?.code !== 'moved_target' || attempt === 3)
+        throw error;
+    }
+    await sleep(150);
+    checkContinue(ctx);
+    element = await targetPoint(ctx, tabId, args, 'coordinate', false);
+    ({ x, y } = element);
+  }
   await sleep(350);
   ctx.effect = { tabId, x, y, kind: 'scroll' };
   const after = await callFrame<{ scrollX: number; scrollY: number; scrollHeight: number; height: number }>(tabId, 0, 'info').catch(() => undefined);
@@ -452,7 +491,8 @@ async function doScroll(ctx: Ctx, args: Record<string, any>) {
       ? ` The page is now scrolled to ${after.scrollX},${after.scrollY} (page height ${after.scrollHeight}, viewport ${after.height}).`
       : ' The page itself did not move; an inner scrollable area under that point may have scrolled, or the page is at its end.';
   }
-  return text(`Scrolled ${direction} by ${amount} tick(s) at (${fromCss(frame, x, y).join(', ')}).${where}`);
+  const note = element?.covered ? ` Note: ${element.covered} was on top of the element, so it may have been scrolled instead.` : '';
+  return text(`Scrolled ${direction} by ${amount} tick(s) at (${fromCss(frame, x, y).join(', ')}).${where}${note}`);
 }
 
 async function doScrollTo(ctx: Ctx, args: Record<string, any>) {

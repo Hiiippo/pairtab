@@ -275,6 +275,18 @@ const ANCHORS: Array<[Edge, Align]> = [['bottom', 'center'], ['bottom', 'right']
   addEventListener('resize', onMove, { passive: true });
 
   let capturing = false;
+  // A page can take the frame and Stop away. It is not put back (that could be a loop with the page's
+  // own script); the owner is told once instead.
+  let removedByUs = false;
+  let told = false;
+  new MutationObserver(records => {
+    if (told || removedByUs || host.isConnected || !view || !(view.held || view.card) || capturing)
+      return;
+    if (!records.some(r => Array.from(r.removedNodes).includes(host)))
+      return;
+    told = true;
+    void chrome.runtime.sendMessage({ type: 'hb-overlay-removed' }).catch(() => {});
+  }).observe(document, { childList: true, subtree: true });
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type !== 'hb-indicator')
       return false;
@@ -323,6 +335,7 @@ const ANCHORS: Array<[Edge, Align]> = [['bottom', 'center'], ['bottom', 'right']
         render();
         break;
       case 'remove':
+        removedByUs = true;
         host.remove();
         g.__hbIndicator = false;
         break;
