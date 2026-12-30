@@ -29,7 +29,11 @@ after(async () => {
 const content = { http: ['tiny.bin', fs.readFileSync(new URL('./fixtures/file.bin', import.meta.url), 'utf8')], data: ['data.txt', 'hello'], blob: ['blob.txt', 'made here'] };
 /** Everything in the download folder, hidden and temporary files included. */
 const folder = () => fs.readdirSync(browser.downloads);
-const named = () => folder().filter(f => !f.startsWith('.') && !f.endsWith('.crdownload'));
+// Where Chrome keeps the bytes of a download that has no name yet: a hidden or .crdownload file, and
+// on Windows also "<random id>.tmp". Nothing else counts as temporary.
+const temporary = f => f.startsWith('.') || f.endsWith('.crdownload') ||
+  (process.platform === 'win32' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/i.test(f));
+const named = () => folder().filter(f => !temporary(f));
 const questions = async () => (await admin.debug('questions')).structured;
 const asked = () => waitFor(async () => (await questions())[0], { message: 'a download question', timeout: 8000 });
 const answer = value => admin.debug('answer', { answer: value });
@@ -48,7 +52,8 @@ async function saved(kind) {
   const [name, text] = content[kind];
   await waitFor(() => named().includes(name), { message: `${name}, not ${folder()}`, timeout: 8000 });
   await waitFor(() => fs.readFileSync(path.join(browser.downloads, name), 'utf8') === text, { message: 'its content' });
-  assert.deepEqual(named(), [name]);
+  await waitFor(() => folder().length === 1, { message: `${name} alone, not ${folder()}` });
+  assert.deepEqual(folder(), [name]);
 }
 
 test('a tiny file is not in the folder before the owner answers, and nothing remains after "deny"', async () => {
