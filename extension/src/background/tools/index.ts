@@ -170,6 +170,8 @@ async function runTool(session: Session, name: string, args: Record<string, any>
       record({ time: started, session: session.title, icon: r.isError ? 'alert' : words.icon, summary: r.isError ? words.failed : words.done, ok: !r.isError, tabId });
     await audit(ctx, name, args, r, code);
     sessions.changed();
+    if (session.notes.length)
+      r = { ...r, content: [...r.content, ...session.notes.splice(0).map(note => ({ type: 'text' as const, text: note }))] };
   }
   return r;
 }

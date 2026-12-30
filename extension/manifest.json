@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PairTab for Hermes",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "description": "Lets your Hermes agents work visibly in your own Chrome, in their own tab groups, with approval and Stop.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu+/qtmVIgjOH/Co0G54QMweuilvC99BPRgI+ns55o+FZM9JlLwrIqlvgRELSdshJcsnsPDYgPN/TE8AIFUnWcG2uuDk/Ztgz7y/BbcLrP4bhKvX8TWsOHd7ZmT8nak0ywgTzKODwEbOzY/fFBMuMaYfNvWZ94bHg/6UJSTFtevu9D9R07RdnWE6x4PsmBUtaG9nQVOSOivaLd7BEJfbs5noTDRChzg/ELpl6NCFr0xrFcElobgPEHgcG5PBgW5TBgCYJbDQXmLoKI8OcdJz/uZ8zTS6Y7qs7QaWdbTUlF9P0OKkBBlX7KGE0QP5SKu1uJ/ItrHd/8Ba1HWsR1yJrYwIDAQAB",
   "minimum_chrome_version": "125",

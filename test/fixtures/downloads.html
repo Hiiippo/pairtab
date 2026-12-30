@@ -1,0 +1,5 @@
+<!doctype html><title>Downloads</title>
+<a id="http" href="/file.bin" download="tiny.bin">A file from the server</a>
+<a id="data" href="data:text/plain,hello" download="data.txt">A data: file</a>
+<a id="blob" download="blob.txt">A file the page makes</a>
+<script>blob.href = URL.createObjectURL(new Blob(['made here'], { type: 'text/plain' }))</script>

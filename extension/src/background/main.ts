@@ -204,10 +204,12 @@ chrome.commands.onCommand.addListener(command => {
     void stop(undefined, 'the owner pressed the stop shortcut');
 });
 
-installDownloadGuard((session, site, approval, name) => bridge.send({
+/** Settles once the stored sessions are back, and with them who has which tab. */
+let sessionsRestored = () => {};
+installDownloadGuard((session, site, approval, name, result) => bridge.send({
   t: 'audit',
-  entry: { agent: session.title, session: session.id, site, action: 'download', label: name, class: 2, result: approval === 'allowed' ? 'ok' : 'refused', approval },
-}));
+  entry: { agent: session.title, session: session.id, site, action: 'download', label: name, class: 2, result, approval },
+}), new Promise<void>(resolve => sessionsRestored = resolve));
 
 // ── UI and content script messages ──
 
@@ -448,6 +450,7 @@ async function start(): Promise<void> {
   await holdsReady;
   await noticeReady;
   await sessions.restore().catch(() => {});
+  sessionsRestored();
   await panels.verify().catch(() => {});
   await detachLeftoverDebuggers().catch(() => {});
   await chrome.alarms.create('reconnect', { periodInMinutes: 0.5 });

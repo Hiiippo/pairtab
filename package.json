@@ -1,6 +1,6 @@
 {
   "name": "pairtab",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "private": true,
   "description": "Lets Hermes agents work visibly in your own Chrome: an extension, a small native host and a Hermes plugin.",
   "type": "module",

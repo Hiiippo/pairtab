@@ -18,7 +18,7 @@
 PairTab is an independent project: it is not the Hermes Browser Extension and not a Nous Research product. Not
 affiliated with Anthropic or Google.
 
-**Public beta**, version 0.10.2. It has been run on macOS and Windows. The Linux support is written and unit tested but
+**Public beta**, version 0.10.3. It has been run on macOS and Windows. The Linux support is written and unit tested but
 **not yet tried on a real Linux desktop** ([details](docs/install.md#differences-between-systems)).
 
 > [!WARNING]
@@ -121,7 +121,7 @@ More in [Using PairTab](docs/using.md).
 
 - **Only you approve** actions recognised as buying, paying, sending, publishing, deleting, account and permission
   changes, uploads and downloads, and every paste of your clipboard with a paste key. There is no agent flag or
-  setting to skip it.
+  setting to skip it. A download is held with [limits](docs/safety.md#limits-you-should-know).
 - **New sites are asked about** once per session by default. Agents cannot open, read or act on sites you block, and
   their tabs' requests to blocked domains are refused; there is no built-in block list.
 - **Never typed by an agent:** password, payment card and one-time-code fields it recognises.

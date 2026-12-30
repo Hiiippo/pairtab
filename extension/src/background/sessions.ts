@@ -63,6 +63,8 @@ export class Session {
   liveUntil = 0;
   /** Its last turn ended well and nothing has used its tabs since. Set only by `turnFinished`. */
   finished = false;
+  /** Things the agent has to hear that are no call's result. Added to the next one. */
+  notes: string[] = [];
   /** "groupId:title" as last written to its group. */
   painted?: string;
   agent?: string;

@@ -103,6 +103,17 @@ These are enforced in the extension.
   picture descriptions) are read although you do not see them.
 - While an agent has tabs, a download that cannot be tied to one of your tabs is held for you, which can include one
   you started yourself from the address bar, or from a site an agent's page holds a frame of.
+- **How a download is held.** Until you answer, it is not saved under its name. Chrome waits at most 15 seconds for an
+  extension, so for the first 10 seconds its bytes may sit in a temporary file in your download folder. Then the
+  download is cancelled and that file removed. If you **Allow** later, PairTab asks for the same address again: you get
+  what the server gives then, and a file that came from a form, a one-time link or a page that has since thrown it away
+  may not be available any more. You are told when nothing could be saved. **Deny**, Stop or no answer leaves nothing.
+- **When holding fails.** If Chrome stops waiting before PairTab has acted (the computer or the extension stalls, or
+  the extension restarts), the file is finished under its name. PairTab then removes it unless you had allowed it,
+  and says it was not held; until then it could be opened. If PairTab is disabled or removed during those seconds,
+  the file stays. If Chrome crashes then, a temporary file can be left in the download folder.
+- While an agent has tabs, a download that another extension starts with a file name of its own choosing may be saved
+  under Chrome's default name instead. This is how Chrome treats any extension that holds downloads.
 - Screenshots and page text go to your model provider and Hermes history. Password values are masked in page text;
   whatever else is visible is not.
 - **Detection.** The extension exposes no file to websites and runs nothing in your own tabs unless an agent works in

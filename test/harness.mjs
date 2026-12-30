@@ -204,13 +204,19 @@ async function developerModeOn(pipe) {
 }
 
 /** A throwaway headless Chromium with the extension and the native host. */
-export async function startBrowser({ name = 'test', headless = process.env.HB_TEST_HEADED !== '1', env = {}, extraExtensions = [], extraArgs = [], fresh = false, toolbar = false, extension = extensionDir, loadUnpacked = false } = {}) {
+export async function startBrowser({ name = 'test', headless = process.env.HB_TEST_HEADED !== '1', env = {}, extraExtensions = [], extraArgs = [], fresh = false, toolbar = false, extension = extensionDir, loadUnpacked = false, prefs = {} } = {}) {
   const base = fs.mkdtempSync(path.join(process.env.HB_TEST_TMP || os.tmpdir(), `hb-${name}-`));
   const udd = path.join(base, 'udd');
   const sockDir = path.join(base, 'run');
   const binDir = path.join(base, 'bin');
   fs.mkdirSync(path.join(udd, 'NativeMessagingHosts'), { recursive: true });
   fs.mkdirSync(binDir, { recursive: true });
+  // The owner's download folder, as their Chrome setting names it. Without it Chrome on macOS writes to
+  // the real ~/Downloads, whatever HOME says.
+  const downloads = path.join(base, 'downloads');
+  fs.mkdirSync(downloads);
+  fs.mkdirSync(path.join(udd, 'Default'));
+  fs.writeFileSync(path.join(udd, 'Default', 'Preferences'), JSON.stringify({ download: { default_directory: downloads, prompt_for_download: false }, ...prefs }));
   // HB_TEST_IPC=tcp runs the Windows channel (loopback port and key) on any system.
   const hostEnv = { PAIRTAB_HOME: base, HB_TEST_MODE: '1', ...(process.env.HB_TEST_IPC ? { PAIRTAB_IPC: process.env.HB_TEST_IPC } : {}), ...env };
   const wrapper = hostLauncher(binDir, hostEnv);
@@ -301,7 +307,7 @@ export async function startBrowser({ name = 'test', headless = process.env.HB_TE
     proc = launch(args);
   }
   const browser = {
-    base, udd, sockDir, env: hostEnv, logFile,
+    base, udd, sockDir, downloads, env: hostEnv, logFile,
     get proc() { return proc; },
     /** Runs an expression in the extension's service worker. Needs `toolbar` (the DevTools pipe). */
     async inWorker(expression) {
