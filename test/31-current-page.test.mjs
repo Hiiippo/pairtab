@@ -13,6 +13,8 @@ const at = (host, p) => `http://${host}:${port}${p}`;
 const doc = body => `<title>Page</title><p id="s">none</p>${body}`;
 const done = `onclick="s.textContent='DONE'"`;
 
+const prefixed = (tag, attrs, then = '') => `<title>P</title><style>body{margin:0}iframe,embed{border:0;display:block}</style><body><script>const e=document.createElementNS('http://www.w3.org/1999/xhtml','h:${tag}');for(const[k,v]of Object.entries(${JSON.stringify(attrs)}))e.setAttribute(k,v);e.style.cssText='border:0;display:block';e.oninput=()=>fetch('/pressed?typed');document.body.append(e);${then}</script>`;
+
 const PAGES = {
   '/plain': doc('<h1>Plain page</h1>'),
   '/area': `<style>body{margin:0}</style><h1>AREA WORDS</h1><button style="width:380px;height:80px" onclick="fetch('/pressed')">Next step</button>`,
@@ -24,6 +26,12 @@ const PAGES = {
   '/object-admin': '<title>O</title><style>body{margin:0}</style><object width="400" height="200" data="/%61dmin"></object>',
   '/embed-admin': '<title>O</title><style>body{margin:0}</style><embed width="400" height="200" src="/%61dmin">',
   '/object-picture': `<title>O</title><style>body{margin:0}</style><p id="s">none</p><button style="padding:0;border:0" ${done}><object width="200" height="100" data="/dot.svg" type="image/svg+xml" style="pointer-events:none"></object>Next step</button>`,
+  // Element names with a prefix: real elements, though tagName reads "H:IFRAME".
+  '/prefixed-iframe': prefixed('iframe', { src: '/inner-delete', width: 400, height: 200 }),
+  '/prefixed-embed': prefixed('embed', { src: 'http://other.test:PORT/inner-delete', width: 400, height: 200 }),
+  '/password-prefixed': prefixed('input', { type: 'password' }, `e.focus()`),
+  '/password.xhtml': `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>X</title></head><body><input type="password" autofocus="autofocus" oninput="fetch('/pressed?typed')"/></body></html>`,
+  '/swap-embed': `<title>Swap</title><style>body{margin:0}</style><div id="o" style="width:400px;height:200px">Next</div><script>onmousemove=()=>{onmousemove=null;const n=document.createElement('embed');n.width=400;n.height=200;n.src='/inner-delete';o.replaceWith(n)}</script>`,
   // The page leaves by itself, at a moment it picks.
   '/leaver': `<title>Local</title><h1>Local page</h1><iframe src="/plain" width="20" height="20"></iframe><script>onload=()=>setTimeout(()=>{location.href='http://bank.test:PORT/area'},300+Math.random()*200)</script>`,
   '/cloak': doc('<iframe width="400" height="200" src="/%61dmin-cloak"></iframe>'),
@@ -48,10 +56,10 @@ const askSites = () => settings({ sitePolicy: 'ask', siteRules: [{ pattern: 'loc
 const pressed = () => hits.filter(h => h.includes('/pressed'));
 
 /** Runs a call, refusing whatever it asks. */
-async function refusing(tool, args) {
+async function refusing(tool, args, client = a) {
   let asked = 0;
   let over = false;
-  const pending = a.raw(tool, args).finally(() => { over = true; });
+  const pending = client.raw(tool, args).finally(() => { over = true; });
   pending.catch(() => {});
   while (!over) {
     if ((await admin.debug('questions')).structured.length) {
@@ -64,9 +72,9 @@ async function refusing(tool, args) {
   return { asked, result, isError: !!result.isError, text: textOf(result) };
 }
 
-async function arrive(p) {
+async function arrive(p, client = a) {
   for (let i = 0; i < 5; i++) {
-    const r = await refusing('navigate', { url: at('localhost', p), force: true });
+    const r = await refusing('navigate', { url: at('localhost', p), force: true }, client);
     if (!r.isError)
       return;
     await sleep(500);
@@ -86,7 +94,7 @@ before(async () => {
       res.writeHead(200, { 'content-type': 'image/svg+xml' });
       return res.end('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="green"/></svg>');
     }
-    res.writeHead(PAGES[p] ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
+    res.writeHead(PAGES[p] ? 200 : 404, { 'content-type': p.endsWith('.xhtml') ? 'application/xhtml+xml' : 'text/html; charset=utf-8' });
     res.end((PAGES[p] ?? 'none').replaceAll('PORT', String(port)));
   });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -154,6 +162,50 @@ describe('every element that holds a page', () => {
     assert.equal(r.asked, 0);
     assert.match(textOf(await a.raw('page_text', {})), /DONE/);
   });
+});
+
+describe('a holder that is prefixed, or not loaded yet', () => {
+  for (const page of ['/prefixed-iframe', '/prefixed-embed']) {
+    test(`a sensitive button inside ${page} is asked about`, async () => {
+      await allowAll();
+      await arrive(page);
+      await sleep(700);
+      hits.length = 0;
+      const r = await refusing('pointer', { action: 'left_click', coordinate: [100, 40] });
+      await sleep(300);
+      assert.deepEqual(pressed(), [], r.text);
+      assert.equal(r.asked, 1, r.text);
+    });
+  }
+
+  test('an embed put in place as the pointer arrives gets no press', async () => {
+    await allowAll();
+    for (let i = 0; i < 6; i++) {
+      await arrive('/swap-embed');
+      await sleep(300);
+      hits.length = 0;
+      await refusing('pointer', { action: 'left_click', coordinate: [100, 40] });
+      await sleep(300);
+      assert.deepEqual(pressed(), []);
+    }
+  });
+
+  for (const page of ['/password-prefixed', '/password.xhtml']) {
+    // A session of its own: the refusal puts its tab on hold for the owner.
+    test(`nothing is typed into the field of ${page}`, async () => {
+      await allowAll();
+      const own = await connect(browser, { name: page.length > 16 ? 'pw-prefix' : 'pw-xhtml' });
+      await own.call('tabs_list', { createIfEmpty: true });
+      await arrive(page, own);
+      await sleep(500);
+      hits.length = 0;
+      const r = await refusing('pointer', { action: 'type', text: 'abc' }, own);
+      await sleep(300);
+      own.close();
+      assert.ok(r.isError, r.text);
+      assert.deepEqual(pressed(), []);
+    });
+  }
 });
 
 describe('a page that leaves for a site not yet allowed', () => {

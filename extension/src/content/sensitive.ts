@@ -4,11 +4,17 @@ const AUTOCOMPLETE = new Set(['current-password', 'new-password', 'one-time-code
 const WORDS = /\b(password|passwd|passcode|pass word|passwort|kennwort|adgangskode|contrase(n|ñ)a|mot de passe|pwd|card ?num(ber)?|card ?no|cc ?num(ber)?|credit ?card|debit ?card|kortnummer|cvv2?|cvc2?|csc|security ?code|card verification|one ?time ?(code|password|passcode|pin)|otp|totp|2fa|mfa ?code|verification ?code|authentication ?code|sms ?code)\b/i;
 const NOT_TEXT = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'file', 'range', 'color', 'search', 'hidden']);
 
+/**
+ * The element's type, by local name and namespace: upper case for HTML, as written otherwise.
+ * `tagName` keeps a prefix ("H:INPUT") and is lower case in XHTML pages, so it is never used.
+ */
+export const tagOf = (el: Element) => el.namespaceURI === 'http://www.w3.org/1999/xhtml' ? el.localName.toUpperCase() : el.localName;
+
 export function isSensitiveField(el: Element | null): boolean {
   if (!el)
     return false;
-  const isInput = el.tagName === 'INPUT';
-  if (!isInput && el.tagName !== 'TEXTAREA' && !(el as HTMLElement).isContentEditable)
+  const isInput = tagOf(el) === 'INPUT';
+  if (!isInput && tagOf(el) !== 'TEXTAREA' && !(el as HTMLElement).isContentEditable)
     return false;
   const type = isInput ? ((el as HTMLInputElement).type || 'text').toLowerCase() : '';
   if (type === 'password')

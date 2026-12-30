@@ -184,16 +184,11 @@ export async function childFrames(tabId: number, parentId: number): Promise<Map<
 }
 
 /**
- * The frame an element holds: its id; null when it holds no page (an <object> or <embed> showing a
- * picture, say), which is certain only once every child frame has another element; undefined when
- * that cannot be told.
+ * The frame an element holds: its id, or undefined when that cannot be told. That no frame is known
+ * for it never shows that it holds no page, so callers then refuse.
  */
-export async function childOf(tabId: number, parentId: number, holder: { token: string; optional?: boolean }): Promise<number | null | undefined> {
-  const map = await childFrames(tabId, parentId);
-  const child = map.get(holder.token);
-  if (child !== undefined || !holder.optional)
-    return child;
-  return (await frames(tabId)).filter(f => f.parentFrameId === parentId).length === map.size ? null : undefined;
+export async function childOf(tabId: number, parentId: number, holder: { token: string }): Promise<number | undefined> {
+  return (await childFrames(tabId, parentId)).get(holder.token);
 }
 
 /** Where a frame's viewport lies inside the top-level viewport (CSS pixels), and its scale there. */

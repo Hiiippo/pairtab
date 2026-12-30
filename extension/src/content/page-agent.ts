@@ -3,7 +3,7 @@
 // forms. Refs map to elements through WeakRefs, so they live as long as the element does.
 
 import { classifyDialog, classifyRisk } from '../background/risk';
-import { isSensitiveField } from './sensitive';
+import { isSensitiveField, tagOf } from './sensitive';
 
 type Opts = Record<string, any>;
 
@@ -50,12 +50,12 @@ interface Item { depth: number; line?: string; frame?: string }
     }
   }
 
-  /** Elements that can hold a page of their own. */
-  const holdsPage = (el: Element) => /^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME)$/i.test(el.tagName);
+  /**
+   * Elements that can hold a page of their own. An <object> or <embed> always counts: nothing shows
+   * for certain that it holds none, as one that is still loading looks like a picture.
+   */
+  const holdsPage = (el: Element) => /^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME)$/.test(tagOf(el));
   const PAGE_HOLDERS = 'iframe,frame,object,embed,fencedframe';
-
-  /** An <object> or <embed> may show a picture or nothing: only the background can tell. */
-  const mayBePlain = (el: Element) => /^(OBJECT|EMBED)$/i.test(el.tagName) && !(el as HTMLObjectElement).contentWindow;
 
   // ── refs ──
 
@@ -98,7 +98,7 @@ interface Item { depth: number; line?: string; frame?: string }
       const root = shadowRootOf(node);
       if (root)
         return Array.from(root.childNodes);
-      if (node.tagName === 'SLOT') {
+      if (tagOf(node) === 'SLOT') {
         const assigned = (node as HTMLSlotElement).assignedNodes({ flatten: true });
         if (assigned.length)
           return assigned;
@@ -134,7 +134,7 @@ interface Item { depth: number; line?: string; frame?: string }
       return explicit;
     if (explicit === 'none' || explicit === 'presentation')
       return '';
-    const tag = el.tagName;
+    const tag = tagOf(el);
     switch (tag) {
       case 'A': case 'AREA': return el.hasAttribute('href') ? 'link' : '';
       case 'BUTTON': return 'button';
@@ -175,7 +175,7 @@ interface Item { depth: number; line?: string; frame?: string }
       case 'SECTION': return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') ? 'region' : '';
       case 'SEARCH': return 'search';
       case 'UL': case 'OL': case 'MENU': return 'list';
-      case 'LI': return el.parentElement && /^(UL|OL|MENU)$/.test(el.parentElement.tagName) ? 'listitem' : '';
+      case 'LI': return el.parentElement && /^(UL|OL|MENU)$/.test(tagOf(el.parentElement)) ? 'listitem' : '';
       case 'TABLE': return 'table';
       case 'TR': return 'row';
       case 'TH': return el.getAttribute('scope') === 'row' ? 'rowheader' : 'columnheader';
@@ -224,7 +224,7 @@ interface Item { depth: number; line?: string; frame?: string }
   /** Transparent, clipped away or pushed off the page: the element and everything in it. */
   function isInvisible(el: Element): boolean {
     // Custom checkboxes and file pickers are often transparent on purpose, and hold no page text.
-    if (/^(INPUT|SELECT|TEXTAREA|OPTION|OPTGROUP|BODY|HTML)$/.test(el.tagName))
+    if (/^(INPUT|SELECT|TEXTAREA|OPTION|OPTGROUP|BODY|HTML)$/.test(tagOf(el)))
       return false;
     const s = getComputedStyle(el);
     if (s.display === 'contents')
@@ -259,11 +259,11 @@ interface Item { depth: number; line?: string; frame?: string }
           t += node.textContent;
         return;
       }
-      if (!(node instanceof Element) || SKIP_TAGS.has(node.tagName) || node !== el && leaveOut(node))
+      if (!(node instanceof Element) || SKIP_TAGS.has(tagOf(node)) || node !== el && leaveOut(node))
         return;
       for (const child of childrenOf(node))
         walk(child, node);
-      if (node.tagName === 'BR' || node !== el && /^(DIV|P|LI)$/.test(node.tagName))
+      if (tagOf(node) === 'BR' || node !== el && /^(DIV|P|LI)$/.test(tagOf(node)))
         t += '\n';
     };
     walk(el, el);
@@ -282,7 +282,7 @@ interface Item { depth: number; line?: string; frame?: string }
       }
       if (!(node instanceof Element))
         return;
-      if (SKIP_TAGS.has(node.tagName) || node.hasAttribute(INDICATOR_ATTR))
+      if (SKIP_TAGS.has(tagOf(node)) || node.hasAttribute(INDICATOR_ATTR))
         return;
       if (node !== el && (visibleOnly ? leaveOut(node) : isHidden(node)))
         return;
@@ -291,17 +291,17 @@ interface Item { depth: number; line?: string; frame?: string }
         t += ` ${label} `;
         return;
       }
-      if (node.tagName === 'IMG') {
+      if (tagOf(node) === 'IMG') {
         t += ` ${node.getAttribute('alt') ?? ''} `;
         return;
       }
-      if (node.tagName === 'INPUT' && node !== el) {
+      if (tagOf(node) === 'INPUT' && node !== el) {
         const input = node as HTMLInputElement;
         if (['button', 'submit', 'reset'].includes(input.type))
           t += ` ${input.value} `;
         return;
       }
-      const block = node !== el && /^(DIV|P|LI|TR|BR|H[1-6])$/.test(node.tagName);
+      const block = node !== el && /^(DIV|P|LI|TR|BR|H[1-6])$/.test(tagOf(node));
       if (block)
         t += ' ';
       for (const child of childrenOf(node))
@@ -347,7 +347,7 @@ interface Item { depth: number; line?: string; frame?: string }
     const aria = el.getAttribute('aria-label');
     if (aria?.trim())
       return clean(aria);
-    const tag = el.tagName;
+    const tag = tagOf(el);
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'METER' || tag === 'PROGRESS') {
       const input = el as HTMLInputElement;
       if (tag === 'INPUT' && ['button', 'submit', 'reset'].includes(input.type))
@@ -430,7 +430,7 @@ interface Item { depth: number; line?: string; frame?: string }
   function iconName(el: Element): string {
     const candidates = [el, ...Array.from(el.querySelectorAll('svg,i,span,use,img')).slice(0, 4)];
     for (const c of candidates) {
-      const use = c.tagName.toLowerCase() === 'use' ? c : c.querySelector?.('use');
+      const use = c.localName === 'use' ? c : c.querySelector?.('use');
       const href = use?.getAttribute('href') || use?.getAttribute('xlink:href');
       if (href?.includes('#'))
         return clean(href.split('#').pop()!.replace(/^icon[-_]?/i, ''), 30);
@@ -461,7 +461,7 @@ interface Item { depth: number; line?: string; frame?: string }
   function isInteractive(el: Element, role: string): boolean {
     if (INTERACTIVE_ROLES.has(role)) {
       if (role === 'option')
-        return el.tagName !== 'OPTION';
+        return tagOf(el) !== 'OPTION';
       return true;
     }
     if ((el as HTMLElement).isContentEditable && !(el.parentElement as HTMLElement | null)?.isContentEditable)
@@ -476,7 +476,7 @@ interface Item { depth: number; line?: string; frame?: string }
 
   /** Elements without a role that look clickable (cursor: pointer), outermost only. */
   function looksClickable(el: Element): boolean {
-    if (!/^(DIV|SPAN|LI|IMG|SVG|svg|I|P|LABEL|TD|SECTION|ARTICLE|FIGURE)$/.test(el.tagName))
+    if (!/^(DIV|SPAN|LI|IMG|SVG|svg|I|P|LABEL|TD|SECTION|ARTICLE|FIGURE)$/.test(tagOf(el)))
       return false;
     if (getComputedStyle(el).cursor !== 'pointer')
       return false;
@@ -491,7 +491,7 @@ interface Item { depth: number; line?: string; frame?: string }
 
   function propsOf(el: Element, role: string, opts: { focused?: Element | null } = {}): string {
     const p: string[] = [];
-    const tag = el.tagName;
+    const tag = tagOf(el);
     const html = el as HTMLElement;
     if (tag === 'INPUT' || tag === 'TEXTAREA') {
       const input = el as HTMLInputElement;
@@ -552,7 +552,7 @@ interface Item { depth: number; line?: string; frame?: string }
       p.push(`expanded=${expanded}`);
     else if (tag === 'DETAILS')
       p.push(`expanded=${(el as HTMLDetailsElement).open}`);
-    else if (tag === 'SUMMARY' && el.parentElement?.tagName === 'DETAILS')
+    else if (tag === 'SUMMARY' && el.parentElement && tagOf(el.parentElement) === 'DETAILS')
       p.push(`expanded=${(el.parentElement as HTMLDetailsElement).open}`);
     const pressed = el.getAttribute('aria-pressed');
     if (pressed)
@@ -634,7 +634,7 @@ interface Item { depth: number; line?: string; frame?: string }
     };
 
     const isPlainInline = (el: Element) =>
-      INLINE_TAGS.has(el.tagName) && !el.hasAttribute('role') && !el.hasAttribute('tabindex') && !el.hasAttribute('onclick') && !shadowRootOf(el) && !el.querySelector(INTERACTIVE_SELECTOR);
+      INLINE_TAGS.has(tagOf(el)) && !el.hasAttribute('role') && !el.hasAttribute('tabindex') && !el.hasAttribute('onclick') && !shadowRootOf(el) && !el.querySelector(INTERACTIVE_SELECTOR);
 
     const walk = (node: Node, depth: number, noText: boolean) => {
       for (const child of childrenOf(node)) {
@@ -657,13 +657,13 @@ interface Item { depth: number; line?: string; frame?: string }
           truncated = true;
           return;
         }
-        if (SKIP_TAGS.has(child.tagName) || child.getAttribute('aria-hidden') === 'true')
+        if (SKIP_TAGS.has(tagOf(child)) || child.getAttribute('aria-hidden') === 'true')
           continue;
         if (leaveOut(child))
           continue;
         if (filter === 'all' && !noText && isPlainInline(child)) {
           const t = visibleInner(child);
-          if (child.tagName === 'BR') {
+          if (tagOf(child) === 'BR') {
             flush();
           } else if (t.trim()) {
             if (!textRun.length)
@@ -693,7 +693,7 @@ interface Item { depth: number; line?: string; frame?: string }
             items.push({ depth: depth + 1, frame: tokenFor(child) });
             continue;
           }
-          if (child.tagName === 'SELECT') {
+          if (tagOf(child) === 'SELECT') {
             if (filter === 'all')
               listOptions(child as HTMLSelectElement, depth + 1, items);
             continue;
@@ -703,7 +703,7 @@ interface Item { depth: number; line?: string; frame?: string }
             continue;
           walk(child, filter === 'interactive' ? 0 : depth + 1, noText || NAME_FROM_CONTENT.has(role));
         } else {
-          const block = !INLINE_TAGS.has(child.tagName);
+          const block = !INLINE_TAGS.has(tagOf(child));
           if (block)
             flush();
           walk(child, depth, noText);
@@ -716,7 +716,7 @@ interface Item { depth: number; line?: string; frame?: string }
     if (opts.refId) {
       const role = roleOf(root) || (isInteractive(root, '') ? 'generic' : 'element');
       items.push({ depth: baseDepth, line: line(root, role, nameOf(root, role), focused, true) });
-      if (root.tagName === 'IFRAME' || root.tagName === 'FRAME')
+      if (tagOf(root) === 'IFRAME' || tagOf(root) === 'FRAME')
         items.push({ depth: baseDepth + 1, frame: tokenFor(root) });
       else
         walk(root, baseDepth + 1, false);
@@ -745,7 +745,7 @@ interface Item { depth: number; line?: string; frame?: string }
     for (const el of candidates.reverse()) {
       if (isHidden(el))
         continue;
-      const modal = (el.tagName === 'DIALOG' && el.matches(':modal')) || el.getAttribute('aria-modal') === 'true';
+      const modal = (tagOf(el) === 'DIALOG' && el.matches(':modal')) || el.getAttribute('aria-modal') === 'true';
       if (!modal)
         continue;
       const role = roleOf(el) || 'dialog';
@@ -872,7 +872,7 @@ interface Item { depth: number; line?: string; frame?: string }
       for (const child of childrenOf(node)) {
         if (!(child instanceof Element))
           continue;
-        if (SKIP_TAGS.has(child.tagName) || child.getAttribute('aria-hidden') === 'true' || leaveOut(child))
+        if (SKIP_TAGS.has(tagOf(child)) || child.getAttribute('aria-hidden') === 'true' || leaveOut(child))
           continue;
         consider(child);
         walk(child);
@@ -947,7 +947,7 @@ interface Item { depth: number; line?: string; frame?: string }
       }
       if (!(node instanceof Element))
         return;
-      const tag = node.tagName;
+      const tag = tagOf(node);
       if (SKIP_TAGS.has(tag) || node.hasAttribute(INDICATOR_ATTR) || node.getAttribute('aria-hidden') === 'true')
         return;
       if (leaveOut(node))
@@ -991,7 +991,7 @@ interface Item { depth: number; line?: string; frame?: string }
         push();
       if (tag === 'LI') {
         const parent = node.parentElement;
-        const index = parent?.tagName === 'OL' ? Array.from(parent.children).indexOf(node) + 1 : 0;
+        const index = parent && tagOf(parent) === 'OL' ? Array.from(parent.children).indexOf(node) + 1 : 0;
         current = `${listPrefix}${index ? index + '.' : '-'} `;
       }
       if (tag === 'BLOCKQUOTE')
@@ -1027,7 +1027,7 @@ interface Item { depth: number; line?: string; frame?: string }
   function describe(el: Element | null): string {
     if (!el)
       return 'nothing';
-    const role = roleOf(el) || el.tagName.toLowerCase();
+    const role = roleOf(el) || tagOf(el).toLowerCase();
     const name = nameOf(el, roleOf(el)) || textOf(el, 40);
     return `${role}${name ? ` "${clean(name, 60)}"` : ''}`;
   }
@@ -1068,7 +1068,7 @@ interface Item { depth: number; line?: string; frame?: string }
 
   /** Whether input that hits `hit` goes to the element of a ref (`target`: it, or its label). */
   function reaches(hit: Element | null, target: Element, el: Element): boolean {
-    return !!hit && (hit === target || target.contains(hit) || hit.contains(target) && hit.tagName === 'LABEL' || isLabelFor(hit, el) || composedContains(target, hit));
+    return !!hit && (hit === target || target.contains(hit) || hit.contains(target) && tagOf(hit) === 'LABEL' || isLabelFor(hit, el) || composedContains(target, hit));
   }
 
   /**
@@ -1211,7 +1211,7 @@ interface Item { depth: number; line?: string; frame?: string }
       throw new AgentError('sensitive_field', 'sensitive_field');
     if ((el as HTMLInputElement).disabled)
       throw new AgentError(`${label} [${ref}] is disabled.`, 'disabled');
-    if (el.tagName === 'SELECT') {
+    if (tagOf(el) === 'SELECT') {
       const select = el as HTMLSelectElement;
       const wanted = Array.isArray(value) ? value.map(String) : [String(value)];
       const options = Array.from(select.options);
@@ -1231,7 +1231,7 @@ interface Item { depth: number; line?: string; frame?: string }
       fire(select, 'input', 'change');
       return `Selected "${chosen.map(o => clean(o!.text, 60)).join(', ')}" in ${label}.`;
     }
-    if (el.tagName === 'INPUT') {
+    if (tagOf(el) === 'INPUT') {
       const input = el as HTMLInputElement;
       const type = (input.type || 'text').toLowerCase();
       if (type === 'checkbox' || type === 'radio') {
@@ -1260,7 +1260,7 @@ interface Item { depth: number; line?: string; frame?: string }
         throw new AgentError(`${label} did not accept ${JSON.stringify(value)} (a ${type} input). Use the format it expects, e.g. 2026-12-31 for dates.`, 'bad_value');
       return `Set ${label} to ${JSON.stringify(now)}.`;
     }
-    if (el.tagName === 'TEXTAREA') {
+    if (tagOf(el) === 'TEXTAREA') {
       const area = el as HTMLTextAreaElement;
       if (area.readOnly)
         throw new AgentError(`${label} is read-only.`, 'readonly');
@@ -1312,9 +1312,9 @@ interface Item { depth: number; line?: string; frame?: string }
   }
 
   function fileInputFor(el: Element): HTMLInputElement | null {
-    if (el.tagName === 'INPUT' && (el as HTMLInputElement).type === 'file')
+    if (tagOf(el) === 'INPUT' && (el as HTMLInputElement).type === 'file')
       return el as HTMLInputElement;
-    if (el.tagName === 'LABEL') {
+    if (tagOf(el) === 'LABEL') {
       const control = (el as HTMLLabelElement).control;
       if (control instanceof HTMLInputElement && control.type === 'file')
         return control;
@@ -1354,7 +1354,7 @@ interface Item { depth: number; line?: string; frame?: string }
     const el = deepElementFromPoint(x, y);
     if (!el)
       throw new AgentError(`There is no element at (${Math.round(x)}, ${Math.round(y)}).`, 'bad_target');
-    const input = el.tagName === 'INPUT' && (el as HTMLInputElement).type === 'file' ? el as HTMLInputElement : null;
+    const input = tagOf(el) === 'INPUT' && (el as HTMLInputElement).type === 'file' ? el as HTMLInputElement : null;
     const dt = makeFiles(files);
     if (input) {
       input.files = dt.files;
@@ -1417,7 +1417,7 @@ interface Item { depth: number; line?: string; frame?: string }
   const documentId = Math.random().toString(36).slice(2);
   const keyOf = (el: Element) => `${documentId}:${refFor(el)}:${location.href}`;
 
-  interface Target { text: string; name?: string; inside?: string; fields?: string; role: string; context?: string; dialog?: string; vast?: boolean; facts?: string; unclear?: boolean; toggles?: boolean; key?: string; sensitive?: boolean; form?: string; frame?: { token: string; x: number; y: number; key?: string; optional?: boolean } }
+  interface Target { text: string; name?: string; inside?: string; fields?: string; role: string; context?: string; dialog?: string; vast?: boolean; facts?: string; unclear?: boolean; toggles?: boolean; key?: string; sensitive?: boolean; form?: string; frame?: { token: string; x: number; y: number; key?: string } }
 
   const ITEM = 'tr,li,dialog,article,[role=row],[role=listitem],[role=article],[role=dialog],[role=alertdialog],[role=option],[role=treeitem],[class~=card]';
   const isButton = (e: Element) => e.matches('button,[role=button],input[type=button],input[type=submit],input[type=reset],input[type=image]');
@@ -1450,11 +1450,11 @@ interface Item { depth: number; line?: string; frame?: string }
           t += node.textContent;
         return;
       }
-      if (!(node instanceof Element) || node === except || SKIP_TAGS.has(node.tagName) || node.hasAttribute(INDICATOR_ATTR) || isButton(node) || node !== item && leaveOut(node))
+      if (!(node instanceof Element) || node === except || SKIP_TAGS.has(tagOf(node)) || node.hasAttribute(INDICATOR_ATTR) || isButton(node) || node !== item && leaveOut(node))
         return;
       if (fields) {
         // For the card only: a filled-in field and its label are listed apart from the words.
-        const control = node.tagName === 'LABEL' ? (node as HTMLLabelElement).control : null;
+        const control = tagOf(node) === 'LABEL' ? (node as HTMLLabelElement).control : null;
         if (control && isValueField(control) && item.contains(control)) {
           if (node.contains(control))
             walk(control);
@@ -1469,7 +1469,7 @@ interface Item { depth: number; line?: string; frame?: string }
         }
       }
       const said = node.getAttribute('aria-label') || node.getAttribute('title') || '';
-      const tag = node.tagName.toUpperCase();
+      const tag = tagOf(node).toUpperCase();
       if (tag === 'IMG' || tag === 'SVG' || node.getAttribute('role') === 'img') {
         const name = node.getAttribute('alt') || said || node.querySelector(':scope > title')?.textContent || fileName((node as HTMLImageElement).currentSrc || node.getAttribute('src') || '');
         if (name)
@@ -1489,7 +1489,7 @@ interface Item { depth: number; line?: string; frame?: string }
         t += ` image “${background}” `;
       if (said && node !== item)
         t += ` ${said} `;
-      const block = node !== item && /^(DIV|P|LI|TR|BR|H[1-6])$/.test(node.tagName);
+      const block = node !== item && /^(DIV|P|LI|TR|BR|H[1-6])$/.test(tagOf(node));
       if (block)
         t += ' ';
       for (const child of childrenOf(node))
@@ -1529,7 +1529,7 @@ interface Item { depth: number; line?: string; frame?: string }
   const itemWords = (el: Element) => itemOf(el).words;
 
   /** A field that holds typed or chosen words. Password, card and code fields are not read. */
-  const isValueField = (e: Element) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName) && !isSensitiveField(e)
+  const isValueField = (e: Element) => /^(INPUT|TEXTAREA|SELECT)$/.test(tagOf(e)) && !isSensitiveField(e)
     && !['hidden', 'checkbox', 'radio', 'file', 'button', 'submit', 'reset', 'image'].includes((e as HTMLInputElement).type);
 
   /** What a person calls a field: its visible label, else its accessible name. */
@@ -1569,9 +1569,9 @@ interface Item { depth: number; line?: string; frame?: string }
         if (MACHINE_ATTRS.test(a.name))
           out.push(`${a.name}=${a.value}`);
       }
-      if (node.tagName === 'svg')
+      if (tagOf(node) === 'svg')
         out.push(node.innerHTML);
-      else if (/^(INPUT|TEXTAREA|SELECT)$/.test(node.tagName))
+      else if (/^(INPUT|TEXTAREA|SELECT)$/.test(tagOf(node)))
         out.push(`${(node as HTMLInputElement).value}|${(node as HTMLInputElement).checked}`);
       else if (node instanceof HTMLElement) {
         const background = getComputedStyle(node).backgroundImage;
@@ -1581,9 +1581,9 @@ interface Item { depth: number; line?: string; frame?: string }
     };
     const walk = (node: Node) => {
       for (const child of childrenOf(node)) {
-        if (child instanceof Element && !SKIP_TAGS.has(child.tagName)) {
+        if (child instanceof Element && !SKIP_TAGS.has(tagOf(child))) {
           add(child);
-          if (child.tagName !== 'svg')
+          if (tagOf(child) !== 'svg')
             walk(child);
         }
       }
@@ -1705,7 +1705,7 @@ interface Item { depth: number; line?: string; frame?: string }
       const box = frameBox(found);
       return { token: tokenFor(found), x: ((x ?? 0) - box.x) / box.sx, y: ((y ?? 0) - box.y) / box.sy };
     })() : undefined;
-    if (inner && !mayBePlain(found)) {
+    if (inner) {
       return {
         text: [found.getAttribute('title') ?? '', found.getAttribute('name') ?? '', found.id].join(' ').trim(),
         role: 'iframe',
@@ -1721,13 +1721,11 @@ interface Item { depth: number; line?: string; frame?: string }
     const role = roleOf(el);
     const form = el.closest('form');
     // A click on a label is a click on its control.
-    const control = el.tagName === 'LABEL' ? (el as HTMLLabelElement).control : null;
+    const control = tagOf(el) === 'LABEL' ? (el as HTMLLabelElement).control : null;
     const text = [selfText(el), control ? selfText(control) : ''].filter(Boolean).join(' ').trim();
     const { item, words } = itemOf(el);
     const around = dialogWords(el);
     return {
-      // An <object> or <embed> that turns out to hold a page is followed into like a frame.
-      frame: inner && { ...inner, optional: true, key: keyOf(found) },
       text,
       role: control ? roleOf(control) : role,
       context: words,
@@ -1744,20 +1742,20 @@ interface Item { depth: number; line?: string; frame?: string }
 
   /** The focused element's frame, when focus is inside one. */
   function focusedFrame(el: Element): Target | undefined {
-    if (!holdsPage(el) || mayBePlain(el))
+    if (!holdsPage(el))
       return undefined;
     return { text: [el.getAttribute('title') ?? '', el.getAttribute('name') ?? ''].join(' ').trim(), role: 'iframe', frame: { token: tokenFor(el), x: 0, y: 0 } };
   }
 
-  const isTypingField = (el: Element) => el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || (el as HTMLElement).isContentEditable
-    || el.tagName === 'INPUT' && !['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file', 'range', 'color'].includes((el as HTMLInputElement).type);
+  const isTypingField = (el: Element) => tagOf(el) === 'TEXTAREA' || tagOf(el) === 'SELECT' || (el as HTMLElement).isContentEditable
+    || tagOf(el) === 'INPUT' && !['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file', 'range', 'color'].includes((el as HTMLInputElement).type);
 
   /** What a key on the focused element would trigger, always tied to which element had focus. */
   function focusTarget(judge: (el: Element) => Target): Target {
     const el = deepActiveElement();
     if (!el || el === document.body || el === document.documentElement)
       return { text: '', role: '' };
-    const r = focusedFrame(el) ?? { ...judge(el), ...(holdsPage(el) ? { frame: { token: tokenFor(el), x: 0, y: 0, optional: true } } : {}) };
+    const r = focusedFrame(el) ?? judge(el);
     return { ...r, key: `${keyOf(el)}>${r.key ?? ''}` };
   }
 
@@ -1837,7 +1835,7 @@ interface Item { depth: number; line?: string; frame?: string }
 
   function enterAction(el: Element): Target {
     const input = el as HTMLInputElement;
-    const isTextField = el.tagName === 'INPUT' && !['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file', 'range', 'color'].includes(input.type);
+    const isTextField = tagOf(el) === 'INPUT' && !['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file', 'range', 'color'].includes(input.type);
     if (isTextField && !input.form) {
       // A search or chat box outside a form: Enter usually presses a button next to it.
       return nearbySendButton(el) ?? messageBox(el);
@@ -1854,14 +1852,14 @@ interface Item { depth: number; line?: string; frame?: string }
       }
       return { text: formText, name: clean(form.getAttribute('aria-label'), 80) || 'this form', role: 'form', context: itemWords(el), ...dialogWords(el, true), ...about(el), facts: factsOf(el, itemOf(el).item) };
     }
-    if (el.tagName === 'TEXTAREA' || (el as HTMLElement).isContentEditable) {
+    if (tagOf(el) === 'TEXTAREA' || (el as HTMLElement).isContentEditable) {
       // A message box: Enter usually sends. With no Send button in sight, describe the box itself,
       // so a chat box ("Message #general") still counts as sending.
       return nearbySendButton(el) ?? messageBox(el);
     }
     const own = target(refFor(el));
     // Enter on a tick box inside a form submits the form.
-    const submit = el.tagName === 'INPUT' && ['checkbox', 'radio'].includes(input.type) && input.form
+    const submit = tagOf(el) === 'INPUT' && ['checkbox', 'radio'].includes(input.type) && input.form
       ? defaultButton(input.form) : undefined;
     return submit ? { ...own, name: classifyRisk(own.text) ? own.name : target(refFor(submit)).name ?? own.name, text: `${own.text} ${target(refFor(submit)).text}`, unclear: own.unclear || target(refFor(submit), undefined, undefined, true).unclear } : own;
   }
@@ -1876,7 +1874,7 @@ interface Item { depth: number; line?: string; frame?: string }
   /** The field a fill would really change: the element itself, or the one inside it. */
   function resolveField(ref: string): { ref: string } {
     const el = elFor(ref);
-    const direct = /^(SELECT|INPUT|TEXTAREA)$/.test(el.tagName) || (el as HTMLElement).isContentEditable
+    const direct = /^(SELECT|INPUT|TEXTAREA)$/.test(tagOf(el)) || (el as HTMLElement).isContentEditable
       || ['checkbox', 'switch', 'radio', 'menuitemcheckbox', 'slider', 'spinbutton'].includes(roleOf(el));
     const inner = direct ? [] : Array.from(el.querySelectorAll('input:not([type=hidden]),textarea,select,[contenteditable=""],[contenteditable="true"]'));
     if (inner.length > 1)
@@ -1920,10 +1918,10 @@ interface Item { depth: number; line?: string; frame?: string }
   // ── sensitive fields (class 3) ──
 
   /** Whether the focused element is a password, card or code field; an iframe is asked separately. */
-  function sensitiveFocus(): { sensitive: boolean; frame?: { token: string; optional?: boolean } } {
+  function sensitiveFocus(): { sensitive: boolean; frame?: { token: string } } {
     const el = deepActiveElement();
     if (el && holdsPage(el))
-      return { sensitive: false, frame: { token: tokenFor(el), optional: mayBePlain(el) } };
+      return { sensitive: false, frame: { token: tokenFor(el) } };
     return { sensitive: isSensitiveField(el) };
   }
 

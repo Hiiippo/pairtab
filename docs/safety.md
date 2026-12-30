@@ -79,6 +79,8 @@ These are enforced in the extension.
   then. The last check is that the element which was judged is still at that point, or still has the focus.
 - A drag starts and ends in the same frame, with nothing of another frame over either end; otherwise it is refused
   before anything is pressed.
+- An `<object>` or `<embed>` is only used when the page inside it can be checked. One that shows a plain picture, or
+  is still loading, gets no input: nothing shows for certain that it holds no page.
 - A click, drag or hover counts only when the page saw it arrive. A page that swallows its own events, a frame that
   cannot be read and a press on a plain scrollbar are reported as failed although they may have taken effect.
   Nothing is pressed a second time.

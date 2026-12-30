@@ -8,7 +8,9 @@ import type { RiskTarget } from './policy';
 import { classifyRisk } from './risk';
 import { ToolError } from './util';
 
-type Read = RiskTarget & { frame?: { token: string; x: number; y: number; key?: string; optional?: boolean } };
+type Read = RiskTarget & { frame?: { token: string; x: number; y: number; key?: string } };
+
+const uncheckedFrame = () => new ToolError('What is there is an embedded page that cannot be checked (it may still be loading), so nothing was done. Look at the page again, or ask the owner to do this step.', 'unchecked_frame');
 
 /** Follows a point or the focus down through iframes to the element that will get the input. */
 async function followFrames(tabId: number, method: 'target' | 'enterTarget' | 'spaceTarget' | 'arrowTarget' | 'choiceTarget', point?: { x: number; y: number }, key?: string): Promise<RiskTarget> {
@@ -28,9 +30,9 @@ async function followFrames(tabId: number, method: 'target' | 'enterTarget' | 's
   let vast = false;
   for (let depth = 0; r.frame; depth++) {
     const child = depth < 4 ? await childOf(tabId, frameId, r.frame) : undefined;
-    // Holds no page: the element itself is what gets the input.
-    if (child === null)
-      break;
+    // Undecided: nothing is pressed, typed or pointed at.
+    if (child === undefined)
+      throw uncheckedFrame();
     vast ||= !!r.vast;
     outer.push(r.text);
     contexts.push(r.context ?? '');
@@ -40,8 +42,6 @@ async function followFrames(tabId: number, method: 'target' | 'enterTarget' | 's
     keys.push(`${frameId}:${r.frame.key ?? r.key}`);
     facts.push(r.facts ?? '');
     twinFrame ||= !!r.unclear;
-    if (child === undefined)
-      return { text: outer.join(' ').trim(), role: 'iframe', unreadable: true, key: keys.join('|') };
     frameId = child;
     if (point)
       route.push({ frameId, x: r.frame.x, y: r.frame.y });
@@ -74,7 +74,7 @@ async function orUnreadable(read: () => Promise<RiskTarget>): Promise<RiskTarget
   try {
     return await read();
   } catch (error: any) {
-    if (error?.code === 'not_owned' || error?.code === 'restricted' || error?.code === 'blocked_frame' || error?.code === 'site_not_allowed')
+    if (error?.code === 'not_owned' || error?.code === 'restricted' || error?.code === 'blocked_frame' || error?.code === 'site_not_allowed' || error?.code === 'unchecked_frame')
       throw error;
     return { text: '', role: '', unreadable: true };
   }
