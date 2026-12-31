@@ -15,32 +15,39 @@
   <img src="https://img.shields.io/badge/status-public%20beta-orange" alt="Status: public beta">
 </p>
 
-PairTab is an independent project: it is not the Hermes Browser Extension and not a Nous Research product. Not
-affiliated with Anthropic or Google.
-
-**Public beta**, version 0.10.3. It has been run on macOS and Windows. The Linux support is written and unit tested but
-**not yet tried on a real Linux desktop** ([details](docs/install.md#differences-between-systems)).
-
-> [!WARNING]
-> The extension asks Chrome for full control of every site: it can read and act on any page you are signed in to,
-> through the debugger. The approval step guards against mistakes and many web-page tricks. It is not a sandbox, and
-> **an agent that also has a terminal can get around it** ([limits](docs/safety.md#limits-you-should-know)).
+<p align="center">
+  <a href="#install"><b>Install</b></a> ·
+  <a href="docs/using.md">Using PairTab</a> ·
+  <a href="docs/safety.md">Safety and limits</a>
+</p>
 
 <p align="center">
   <img src="docs/media/demo.gif" width="1000" alt="PairTab's side panel opens on a lunch order page. The owner asks for 6 vegetable wraps, allows the site, watches the agent's cursor fill in the form, then allows the Place order click once.">
 </p>
 
-<sub>About the recording: the real extension and its real side panel in Chrome for Testing, on a local demo page. The
-replies and actions come from a <b>scripted test model, not a real AI model</b>. The page and the panel were captured
-separately and placed side by side, the step captions were added, and the panel was scrolled to keep the request's
-buttons in view. Chrome's toolbar and tab strip are not shown.</sub>
+<p align="center"><sub>The real extension on a local demo page, with a <b>scripted test model, not a real AI model</b>.
+Page and side panel were captured separately, placed side by side, captioned and scrolled to keep the buttons in view.</sub></p>
+
+**Public beta** (0.10.3): run on macOS and Windows; Linux is **not yet tried on a real desktop**
+([details](docs/install.md#differences-between-systems)). PairTab is an independent project: it is not the Hermes
+Browser Extension, not a Nous Research product, and not affiliated with Anthropic or Google.
+
+> [!WARNING]
+> PairTab can read and act on any page you are signed in to. Approvals catch mistakes and many web-page tricks, but
+> they are not a sandbox: **an agent that also has a terminal can get around them**
+> ([limits](docs/safety.md#limits-you-should-know)).
 
 ## Why PairTab
 
-An agent is most useful where you are already signed in, and that is also where a wrong click costs something. PairTab
-puts the work where you can watch it: in your own Chrome, with a cursor and a frame on the page, a **Stop** button, and
-a request to you before actions it recognises as sensitive. It replaces Hermes' built-in `browser_exec` with its own,
-so there is nothing to discover, connect or pair.
+Agents are most useful where you are already signed in, which is also where a wrong click costs something.
+
+- **You can watch it.** Agent tabs are grouped and named, with a cursor, a frame and a **Stop** button on the page.
+  A group reads **✅** when the agent has finished.
+- **It asks first** before actions it recognises as sensitive, such as buying, sending or deleting.
+- **It stays out of your way.** Agents never switch your tab or bring Chrome to the front.
+- **Chat beside the page.** Opening the side panel shares that one tab with the agent you pick (chat is opt-in).
+- **You sign in yourself.** For a password or card, the agent hands you the tab and cannot read it meanwhile.
+- **Nothing to pair.** It replaces Hermes' built-in `browser_exec`, so agents just use it.
 
     Hermes agent -> plugin --private local channel--> native host --native messaging--> extension --chrome.debugger--> your Chrome
 
@@ -103,19 +110,6 @@ Ask the agent (`hermes -p <profile>`) to open `http://127.0.0.1:8737/risky.html`
 - Press **Stop**: the agent reports it was stopped. It stays stopped until you press **Resume** in the side panel.
 
 Only when all of that holds, use real sites.
-
-## Key features
-
-- **Visible work.** Agent tabs are grouped and named; the page shows the agent's cursor, a frame and **Stop**. A
-  group reads **✅** when the agent's turn is finished.
-- **Stays out of your way.** Nothing an agent does switches your tab, focuses a Chrome window or brings Chrome to the
-  front.
-- **A side panel that belongs to its tab.** Opening it shares exactly that tab with the agent you pick.
-- **Chat from the panel** (off until you turn it on): write to your agents, answer requests and stop them.
-- **Sign in yourself.** For a password or card, the agent hands the tab to you and cannot read it meanwhile.
-- **The actions of a browser user:** read, find, click, type, fill, scroll, drag, screenshot, upload and more.
-
-More in [Using PairTab](docs/using.md).
 
 ## Safety in brief
 
